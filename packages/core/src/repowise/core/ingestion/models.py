@@ -43,6 +43,7 @@ LanguageTag = Literal[
     "dart",
     "pascal",
     "perl",
+    "tcl",
     "cobol",
     "gdscript",
     "vbnet",
