@@ -139,6 +139,9 @@ def _is_elif_continuation(node: Node) -> bool:
     """
     if node.type not in _ELSE_IF_NODE_KINDS:
         return False
+    # Tcl's ``elseif`` is a named node; PHP's is an unnamed keyword token inside ``else_if_clause``.
+    if node.type == "elseif" and not node.is_named:
+        return False
     if node.type in ("elif_clause", "elsif", "elseif", "else_if_clause"):
         return True
     parent = node.parent
