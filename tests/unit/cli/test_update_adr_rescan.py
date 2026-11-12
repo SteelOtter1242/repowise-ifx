@@ -51,7 +51,7 @@ def _run_and_docs(root: Path, changed: dict[str, str]):
 
 def _rescan(run, docs) -> None:
     opts = SimpleNamespace(verbose=False)
-    decision_passes._rescan_adrs(opts, run, docs, preset_policy("default"))
+    decision_passes._rescan_adrs(opts, run, docs, preset_policy("default"), docs.provider)
 
 
 async def test_discovery_keeps_only_the_named_adrs(tmp_path: Path) -> None:
