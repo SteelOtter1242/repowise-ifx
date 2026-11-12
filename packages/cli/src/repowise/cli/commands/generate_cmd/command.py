@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import click
+from rich.markup import escape
 
 from repowise.cli._setup import configure_cli_logging
 from repowise.cli.helpers import (
@@ -40,6 +41,7 @@ from repowise.core.cost_estimator import STRUCTURAL_PAGE_TYPES
 from repowise.core.decision_lanes import set_pending_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields, resolve_docs_mode
 from repowise.core.generation.page_selection import PageSelectionIntent
+from repowise.core.settings.model import flag
 
 from ..decision_lanes import print_lane_estimate
 from .engine import NO_DOCUMENTATION_MESSAGE, has_documentation, run_scoped_generation
@@ -156,7 +158,9 @@ def _make_gate(dry_run: bool, embedder: str | None = None):
                 provider.model_name,
                 repo_path=repo_path,
                 embedder=embedder,
-                embedding_model=resolve_embedding_model(embedder) if embedder else None,
+                embedding_model=(
+                    resolve_embedding_model(embedder, repo_path=repo_path) if embedder else None
+                ),
             )
         except Exception as exc:
             console.print(f"[yellow]Cost estimate unavailable ({exc}).[/yellow]")
@@ -321,7 +325,7 @@ def generate_command(
         max_concurrency=concurrency,
         language=cfg.get("language", "en"),
         reasoning=resolve_reasoning(reasoning, cfg),
-        enable_onboarding=bool(cfg.get("enable_onboarding", True)),
+        enable_onboarding=flag(cfg.get("enable_onboarding"), True),
         wiki_style=cfg.get("wiki_style", "comprehensive"),
         # A whole-repo selection, so the file-page cap chosen at init applies
         # here; without it this run would grow the file layer back.
@@ -337,7 +341,7 @@ def generate_command(
     # search as useless as it was before, with nothing in the output saying so.
     # `update --full` has re-resolved here since it was written; `generate`
     # never did. Same rule, same message.
-    embedder_name, stated, embedder_upgraded = model_run_embedder(cfg.get("embedder"))
+    embedder_name, stated, embedder_upgraded = model_run_embedder(cfg.get("embedder"), repo_path=repo_path)
     console.print(f"Embedder: [cyan]{stated}[/cyan].")
 
     start = time.monotonic()
@@ -365,6 +369,19 @@ def generate_command(
     _report_outcome(outcome, time.monotonic() - start)
     if embedder_upgraded:
         _reembed_after_upgrade(repo_path, embedder_name)
+    if _wrote_nothing_and_failed(outcome):
+        # A scheduled run must be able to tell "every page failed" (no sign-in,
+        # a dead key) from success. Partial success keeps 0: its pages are kept.
+        raise SystemExit(1)
+
+
+def _wrote_nothing_and_failed(outcome: Any) -> bool:
+    planned = outcome.plan.generate_ids
+    if not planned:
+        return False
+    c = _account_for_plan(planned, outcome.generated_pages, outcome.swept_page_ids)
+    # A reused page is not written: a dead sign-in on a rerun still fails.
+    return c["failed"] > 0 and c["written"] == 0
 
 
 def _account_for_plan(
@@ -440,6 +457,13 @@ def _report_pages(outcome: Any, elapsed: float) -> None:
     rest = [r for r in rest if r]
     if rest:
         console.print("  Not generated: " + ", ".join(rest) + ".")
+    if c["failed"]:
+        # A count alone hides the one fact that fixes it: a provider that is
+        # not signed in fails every page with the same reason.
+        from repowise.cli.commands.upgrade_flow import _stub_fallback_summary
+
+        for reason in _stub_fallback_summary(outcome.generated_pages)[1][:3]:
+            console.print(f"  [dim]· {escape(reason[:200])}[/dim]")
     console.print(f"Cost: [bold]${outcome.cost_usd:.3f}[/bold] ({outcome.tokens:,} tokens).")
 
     if outcome.remaining_template_pages:

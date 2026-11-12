@@ -43,6 +43,7 @@ from repowise.server.mcp_server._edit_sites import (
     _read_lines,
     reference_edit_set,
 )
+from repowise.server.mcp_server._federation import Federation
 from repowise.server.mcp_server._helpers import (
     _get_exclude_spec,
     _get_repo,
@@ -77,7 +78,8 @@ MAX_SCAN_SECONDS = 0.5
 # Past this git grep is abandoned for the Python scan.
 _GIT_GREP_SECONDS = 5.0
 _SNIFF_BYTES = 8192
-# A binary past this is not streamed for the token; it is reported as skipped.
+# A file past the whole-read cap is streamed instead: a binary for the token, a
+# text file for its lines. Past this neither is read; it is reported as skipped.
 _MAX_STREAM_BYTES = 64_000_000
 OVER_LINES = f"over {MAX_LINES} lines"
 _KIND_ORDER = {"definition": 0, "import": 1, "call": 2, "reference": 3, "match": 4}
@@ -156,6 +158,14 @@ def _inside(rel: str) -> bool:
     return bool(rel) and not (p.is_absolute() or p.drive or p.root or ".." in p.parts)
 
 
+def _resolves_inside(root: Path, rel: str) -> bool:
+    """Whether *rel* resolves under *root*, symlinks followed."""
+    try:
+        return (root / rel).resolve().is_relative_to(root.resolve())
+    except (OSError, ValueError):
+        return False
+
+
 def _looks_binary(head: bytes) -> bool:
     """A NUL or invalid UTF-8 in the first bytes: a document or archive, not text."""
     if b"\x00" in head:
@@ -177,6 +187,26 @@ def _stream_contains(fh: Any, raw: bytes, chunk: int = 1 << 20) -> bool:
         # Keep enough to catch a needle split across two chunks.
         tail = block[-(len(raw) - 1) :] if len(raw) > 1 else b""
     return False
+
+
+def _stream_matching_lines(
+    fh: Any, raw: bytes, pattern: re.Pattern[str], deadline: float
+) -> list[tuple[int, str]] | None:
+    """:func:`_matching_lines` for a text file too big to read whole, line by
+    line; ``None`` when the scan's deadline passes first."""
+    fh.seek(0)
+    out: list[tuple[int, str]] = []
+    for n, line in enumerate(fh, 1):
+        if n % 10_000 == 0 and time.monotonic() > deadline:
+            return None
+        if raw not in line:
+            continue
+        text = line.decode("utf-8", errors="replace").removesuffix("\n")
+        if pattern.search(text):
+            out.append((n, text))
+            if len(out) > max(SMALL_SET_LINES, MAX_LINES_PER_FILE):
+                break
+    return out
 
 
 def _is_utf8(data: bytes) -> bool:
@@ -220,9 +250,12 @@ def _listed_files(root: Path) -> list[str]:
     ]
 
 
-def _files_holding(root: Path, needle: str) -> list[str] | None:
+def _files_holding(
+    root: Path, needle: str, *, word: bool = False, globs: tuple[str, ...] = ()
+) -> list[str] | None:
     """The files :func:`_listed_files` would list whose bytes hold *needle*, via git grep.
 
+    With *word*, only as a whole word; with *globs*, only files they match.
     ``None`` when git cannot answer in time, for a needle that is not one plain
     argument, or for a non-ASCII one, whose misses in non-UTF-8 files only the
     Python scan can report.
@@ -230,7 +263,9 @@ def _files_holding(root: Path, needle: str) -> list[str] | None:
     if not needle.isascii() or "\n" in needle or "\0" in needle or needle.startswith("-"):
         return None
     args = ["-c", "grep.fullName=false", "grep", "-l", "-z", "--untracked", "--no-color", "-F"]
-    args += ["-e", needle]
+    args += ["-w", "-e", needle] if word else ["-e", needle]
+    if globs:
+        args += ["--", *globs]
     # Exit 1 is "no file matched".
     return _git_paths(root, args, _GIT_GREP_SECONDS, (0, 1))
 
@@ -261,14 +296,24 @@ def _scan_listed(root: Path, needle: str, word: bool) -> tuple[list[dict[str, An
     return rows, reasons + scan_reasons
 
 
-def word_scan(root: Path, token: str) -> tuple[list[dict[str, Any]], bool]:
+def word_scan(root: Path, token: str) -> tuple[list[dict[str, Any]], bool, list[str]]:
     """The word-bounded lines holding *token* in every listed file, from the
-    same scan a literal search runs, and whether that scan read them all. For
-    get_answer, which reads live lines the wiki never rendered (function
-    bodies, string literals). A file cut at the per-file line cap still served
-    rows, so it hides no file and leaves the scan complete."""
+    same scan a literal search runs, whether that scan read them all, and the
+    reasons naming files it never opened. For get_answer, which reads live
+    lines the wiki never rendered (function bodies, string literals). A file
+    cut at the per-file line cap still served rows, so it hides no file and
+    leaves the scan complete."""
     rows, reasons = _scan_listed(root, token, True)
-    return rows, all(r.startswith(_per_file_cap_reason()) for r in reasons)
+    # Kept in step with the reasons scan_literal and _scan_listed write for unread files.
+    unread = (
+        "skipped as too large",
+        "unreadable",
+        "time budget",
+        f"over {MAX_SCAN_FILES} files",
+        f"over {MAX_SCAN_BYTES // 1_000_000} MB",
+    )
+    complete = all(r.startswith(_per_file_cap_reason()) for r in reasons)
+    return rows, complete, [r for r in reasons if r.startswith(unread)]
 
 
 def _per_file_cap_reason() -> str:
@@ -351,23 +396,35 @@ def scan_literal(
         if not _inside(rel):
             unreadable.append(rel)
             continue
+        streamed: list[tuple[int, str]] | None = None
         try:
             with open(root / rel, "rb") as fh:
                 size = os.fstat(fh.fileno()).st_size
                 if size > _MAX_FILE_BYTES:
-                    if size > _MAX_STREAM_BYTES or not _looks_binary(fh.read(_SNIFF_BYTES)):
+                    if size > _MAX_STREAM_BYTES:
                         oversized.append(rel)
-                    elif _stream_contains(fh, raw):
-                        binary_hits += 1
-                    continue
-                if scanned + size > MAX_SCAN_BYTES:
+                        continue
+                    head = fh.read(_SNIFF_BYTES)
+                    if _looks_binary(head):
+                        binary_hits += _stream_contains(fh, raw)
+                        continue
+                    # Text past the whole-read cap is often the file the index
+                    # dropped on size, so only this scan finds what it holds.
+                    if is_extracted_document(root / rel, head, claims=claims):
+                        continue
+                    streamed = _stream_matching_lines(fh, raw, pattern, deadline)
+                    if streamed is None:
+                        reasons.append(f"time budget: scanned {i} of {len(files)} files")
+                        break
+                elif scanned + size > MAX_SCAN_BYTES:
                     reasons.append(
                         f"over {MAX_SCAN_BYTES // 1_000_000} MB: scanned {i} of {len(files)}"
                         " files, source first"
                     )
                     break
-                scanned += size
-                data = fh.read()
+                else:
+                    scanned += size
+                    data = fh.read()
         except FileNotFoundError:
             continue  # deleted since indexing: nothing to match
         except OSError:
@@ -375,9 +432,11 @@ def scan_literal(
             if not (root / rel).is_dir():
                 unreadable.append(rel)
             continue
-        if is_extracted_document(root / rel, data, claims=claims):
+        if streamed is not None:
+            found = streamed
+        elif is_extracted_document(root / rel, data, claims=claims):
             continue
-        if b"\x00" in data:
+        elif b"\x00" in data:
             # Binary: no lines to serve, but one holding the token is a match
             # a grep would report. UTF-16 text is not binary.
             if data.startswith((b"\xff\xfe", b"\xfe\xff")):
@@ -385,14 +444,14 @@ def scan_literal(
             elif raw in data:
                 binary_hits += 1
             continue
-        if raw not in data:
+        elif raw not in data:
             # An ASCII needle shows as the same bytes in any ASCII-compatible
             # encoding; a non-ASCII one is missed unless the file is UTF-8.
             if not raw.isascii() and not _is_utf8(data):
                 undecodable += 1
             continue
-        text = data.decode("utf-8", errors="replace")
-        found = _matching_lines(text, pattern)
+        else:
+            found = _matching_lines(data.decode("utf-8", errors="replace"), pattern)
         tail = found[MAX_LINES_PER_FILE:]
         per_file_capped += bool(tail)
         del found[MAX_LINES_PER_FILE:]
@@ -405,8 +464,13 @@ def scan_literal(
         if not hits:
             continue
         # Only a file that serves lines pays for the guarded reader: its path
-        # resolution is most of a scan's cost when paid for every file.
-        if read_repo_file_text(root, rel) is None:
+        # resolution is most of a scan's cost when paid for every file. A
+        # streamed file gets the reader's containment check without the read.
+        if streamed is not None:
+            servable = _resolves_inside(root, rel)
+        else:
+            servable = read_repo_file_text(root, rel) is not None
+        if not servable:
             unreadable.append(rel)
             continue
         defs += sum(h[2] == "definition" for h in hits)
@@ -468,22 +532,34 @@ def _merge(sets: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[str]]
 
 
 async def attach_line_hits(
-    response: dict, query: str, mode: str, names: Container[str] | None, repo: str | None
+    response: dict,
+    query: str,
+    mode: str,
+    names: Container[str] | None,
+    repo: str | None,
+    fed: Federation | None = None,
 ) -> None:
     """Add ``lines``/``complete``/``reasons`` for an identifier or literal query.
 
-    Additive: a failure here leaves the search response as it was.
+    With *fed* (``repo="all"``) every repo is read and each row names its
+    ``repo``; the rows share one cap. Additive: a failure here leaves the
+    search response as it was.
     """
     try:
-        await _attach(response, query, mode, names, repo)
+        await _attach(response, query, mode, names, repo, fed)
     except Exception:
         _log.warning("search_codebase: line hits failed", exc_info=True)
 
 
 async def _attach(
-    response: dict, query: str, mode: str, names: Container[str] | None, repo: str | None
+    response: dict,
+    query: str,
+    mode: str,
+    names: Container[str] | None,
+    repo: str | None,
+    fed: Federation | None,
 ) -> None:
-    if repo == "all":
+    if repo == "all" and fed is None:
         return
     literal = _literal(query)
     if mode == "path" and (
@@ -499,21 +575,10 @@ async def _attach(
         candidates = [literal[0]]
     if not candidates and not literal:
         return
-    ctx = await _resolve_repo_context(repo)
-    spec = _get_exclude_spec(ctx.path)
-    async with get_session(ctx.session_factory) as session:
-        repository = await _get_repo(session)
-        root = Path(served_root(repository, ctx.path))
-        found = await _exact_symbols(session, repository.id, query, candidates) if candidates else []
-        nodes = [n for n in found if not is_excluded(n.file_path, spec)]
-        # Past MAX_SYMBOLS a name is too shared for one edit set per symbol.
-        sets = None if len(nodes) > MAX_SYMBOLS else [
-            await reference_edit_set(session, repository.id, root, n) for n in nodes
-        ]
-    served = await _line_rows(root, nodes, sets, literal, response)
-    if served is None:
+    found = await _served_rows(response, repo, fed, query, candidates, literal)
+    if found is None:
         return
-    rows, reasons = served
+    ctx, (rows, reasons, literal_scan) = found
     mixed = not literal and len(query.split()) > 1
     order = _MIXED_KIND_ORDER if mixed else _KIND_ORDER
     # Production before test within each kind group: every kind for a mixed
@@ -523,6 +588,7 @@ async def _attach(
             order[r["kind"]] if mixed else r["kind"] != "definition",
             is_test_related_path(r["path"]),
             order[r["kind"]],
+            r.get("repo") or "",
             r["path"],
             r["line"],
         )
@@ -543,7 +609,7 @@ async def _attach(
         collector = OmissionCollector("search_codebase", repo_root=ctx.path)
         collector.add(f"{query} :: lines not shown", hidden)
         collector.attach(response)
-        by_file = Counter(r["path"] for r in hidden)
+        by_file = Counter(f"{r['repo']}:{r['path']}" if "repo" in r else r["path"] for r in hidden)
         if mixed and len(by_file) > MAX_OMITTED_FILES:
             response["lines_omitted_by_file"] = dict(by_file.most_common(MAX_OMITTED_FILES))
             response["lines_omitted_by_file_total"] = len(by_file)
@@ -553,7 +619,77 @@ async def _attach(
     if reasons:
         response["reasons"] = reasons
     if response["lines"]:
-        _reconcile_symbol_miss(response, literal_scan=not sets)
+        _reconcile_symbol_miss(response, literal_scan=literal_scan)
+
+
+async def _served_rows(
+    response: dict,
+    repo: str | None,
+    fed: Federation | None,
+    query: str,
+    candidates: list[str],
+    literal: tuple[str, bool] | None,
+) -> tuple[Any, tuple[list[dict[str, Any]], list[str], bool]] | None:
+    """``(context, (rows, reasons, literal_scan))`` from *repo*, or from every repo
+    with *fed* (the context is then the first repo's); ``None`` with nothing to read."""
+
+    def one(ctx: Any):
+        return _repo_line_rows(ctx, query, candidates, literal, response)
+
+    if fed is None:
+        ctx = await _resolve_repo_context(repo)
+        served = await one(ctx)
+        return None if served is None else (ctx, served)
+    answered = await fed.run(one)
+    served = _across_repos(answered, tag=fed.multi)
+    # Before the early return: a repo that failed here is named even when no other had lines.
+    fed.annotate(response, served[0] if served else ())
+    if served is None:
+        return None
+    if response.get("repos_failed"):
+        served[1].append("the repos in repos_failed were not read")
+    return answered[0][0], served
+
+
+async def _repo_line_rows(
+    ctx: Any,
+    query: str,
+    candidates: list[str],
+    literal: tuple[str, bool] | None,
+    response: dict,
+) -> tuple[list[dict[str, Any]], list[str], bool] | None:
+    """One repo's ``(rows, reasons, literal_scan)``; ``literal_scan`` is true when
+    no symbol's edit set gave the rows. ``None`` when there is nothing to read."""
+    spec = _get_exclude_spec(ctx.path)
+    async with get_session(ctx.session_factory) as session:
+        repository = await _get_repo(session)
+        root = Path(served_root(repository, ctx.path))
+        found = await _exact_symbols(session, repository.id, query, candidates) if candidates else []
+        nodes = [n for n in found if not is_excluded(n.file_path, spec)]
+        # Past MAX_SYMBOLS a name is too shared for one edit set per symbol.
+        sets = None if len(nodes) > MAX_SYMBOLS else [
+            await reference_edit_set(session, repository.id, root, n) for n in nodes
+        ]
+    served = await _line_rows(root, nodes, sets, literal, response, ctx.alias)
+    return None if served is None else (*served, not sets)
+
+
+def _across_repos(
+    answered: list[tuple[Any, tuple[list[dict[str, Any]], list[str], bool] | None]],
+    *,
+    tag: bool,
+) -> tuple[list[dict[str, Any]], list[str], bool] | None:
+    """Every repo's rows, each naming its ``repo`` when *tag* (more than one repo,
+    as ``results`` does); ``None`` when no repo had any to read."""
+    served = [(ctx.alias, s) for ctx, s in answered if s is not None]
+    if not served:
+        return None
+    rows: list[dict[str, Any]] = []
+    reasons: list[str] = []
+    for alias, (repo_rows, repo_reasons, _scan) in served:
+        rows += [{"repo": alias, **r} if tag else r for r in repo_rows]
+        reasons += [r for r in repo_reasons if r not in reasons]
+    return rows, reasons, all(scan for _a, (_r, _rs, scan) in served)
 
 
 async def _line_rows(
@@ -562,11 +698,12 @@ async def _line_rows(
     sets: list[dict[str, Any]] | None,
     literal: tuple[str, bool] | None,
     response: dict,
+    alias: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]] | None:
     """``(rows, reasons)`` from the edit sets, a shared name's definitions, or a
     literal scan; ``None`` when there is nothing to read."""
     if sets is None:
-        return await asyncio.to_thread(_ambiguous_rows, root, nodes, response)
+        return await asyncio.to_thread(_ambiguous_rows, root, nodes, response, alias)
     if sets:
         return _merge(sets)
     if literal:
@@ -575,16 +712,18 @@ async def _line_rows(
 
 
 def _ambiguous_rows(
-    root: Path, nodes: list[GraphNode], response: dict
+    root: Path, nodes: list[GraphNode], response: dict, alias: str | None = None
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Definition rows for the *nodes* ``results`` does not show, and the reason saying so.
 
-    Between them ``results`` and these rows name every definition, once.
+    Between them ``results`` and these rows name every definition, once. In a
+    workspace search only *alias*'s results count: a row naming another repo
+    is another file.
     """
     shown = {
         (r.get("path") or r.get("file"), r.get("start_line"))
         for r in response.get("results") or ()
-        if isinstance(r, dict) and r.get("type") == "symbol"
+        if isinstance(r, dict) and r.get("type") == "symbol" and r.get("repo", alias) == alias
     }
     rest = [n for n in nodes if (n.file_path, n.start_line) not in shown]
     reason = (

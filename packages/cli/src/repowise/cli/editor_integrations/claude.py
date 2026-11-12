@@ -62,6 +62,7 @@ class ClaudeCodeSetup:
         code = register_with_claude_code(repo_path)
         if code:
             console_obj.print(f"  [{OK}]{glyph('ok')}[/] Claude Code MCP registered ({code})")
+        _suggest_hosted_rename(console_obj, repo_path)
 
         hooks = install_claude_code_hooks()
         if hooks:
@@ -90,6 +91,36 @@ class ClaudeCodeSetup:
         if not _claude_md_enabled(repo_path):
             return
         run_async(_write_claude_md_async(repo_path))
+
+
+def _suggest_hosted_rename(console_obj: Any, repo_path: Path) -> None:
+    """One line when a ``repowise`` entry Claude Code loads here is a remote server.
+
+    Two places: the user-scope entry, which ``register_with_claude_code``
+    keeps (it is not ours to convert), so the local server is left without
+    its name; and this repo's local scope, which wins over user scope for the
+    same name and so hides the local server. Suggested, never done: renaming
+    someone's server is their call.
+    """
+    import click
+
+    from repowise.cli.agent_targets.formats.server_entry import (
+        LOCAL_NAME,
+        RENAME_HINT,
+        is_remote_entry,
+    )
+    from repowise.cli.editor_integrations.claude_config import _stored_repowise_entry
+
+    path = claude_target.user_mcp_config_path()
+    user_entry = _stored_repowise_entry(path)
+    try:
+        local_entry = claude_target.local_scope_servers(repo_path)[1].get(LOCAL_NAME)
+    except click.ClickException:
+        local_entry = None
+    for entry in (user_entry, local_entry):
+        if isinstance(entry, dict) and is_remote_entry(entry, local_type="stdio"):
+            console_obj.print(f"  [dim]{path}: {RENAME_HINT}.[/dim]")
+            return
 
 
 def _sync_project_mcp(console_obj: Any, repo_path: Path) -> list[Path]:
@@ -136,8 +167,10 @@ def _uses_lean_tool_surface(repo_path: Path) -> bool:
 
 
 def _claude_md_enabled(repo_path: Path) -> bool:
-    cfg = load_config(repo_path)
-    return bool(cfg.get("editor_files", {}).get("claude_md", True))
+    from repowise.core.settings.model import flag
+
+    editor_files = load_config(repo_path).get("editor_files")
+    return flag(editor_files.get("claude_md") if isinstance(editor_files, dict) else None, True)
 
 
 def maybe_generate_claude_md(
@@ -155,22 +188,18 @@ def maybe_generate_claude_md(
     is now in their tree.
     """
 
-    cfg = load_config(repo_path)
     if no_claude_md:
         # Persist opt-out so 'repowise update' respects it.
-        ef_cfg = dict(cfg.get("editor_files", {}))
-        ef_cfg["claude_md"] = False
-        cfg["editor_files"] = ef_cfg
-        try:
-            import yaml  # type: ignore[import-untyped]
+        import click
 
-            cfg_path = repo_path / ".repowise" / "config.yaml"
-            cfg_path.write_text(
-                yaml.dump(cfg, default_flow_style=False, sort_keys=False),
-                encoding="utf-8",
-            )
-        except ImportError:
-            pass
+        from repowise.cli.editor_files import set_editor_file_enabled
+
+        try:
+            set_editor_file_enabled(repo_path, "claude_md", False)
+        except click.ClickException as exc:
+            # Late in init: the index is built, so say the opt-out was not
+            # recorded rather than fail the run over it.
+            console_obj.print(f"[yellow]{exc.format_message()}[/yellow]")
         return None
     if not _claude_md_enabled(repo_path):
         return None

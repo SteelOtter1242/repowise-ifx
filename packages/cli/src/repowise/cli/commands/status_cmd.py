@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import subprocess
 from datetime import UTC
 from pathlib import Path
@@ -11,6 +12,7 @@ from typing import Any
 import click
 from rich.table import Table
 
+from repowise.cli.commands.config_cmd import suggested_for, suggested_line
 from repowise.cli.helpers import (
     CommandTarget,
     console,
@@ -41,6 +43,7 @@ from repowise.core.index_scope import (
     resolve_index_scope,
     upgrade_command,
 )
+from repowise.core.update_lock import stuck_update_line
 
 # ---------------------------------------------------------------------------
 # Workspace status
@@ -103,6 +106,81 @@ def _query_repo_counts(repo_path: Path) -> tuple[int, int]:
         return run_async(_query())
     except Exception:
         return 0, 0
+
+
+def _query_git_history_file_count(repo_path: Path) -> int | None:
+    """Return the live number of indexed files with git history, if readable."""
+
+    async def _query() -> int:
+        from sqlalchemy import func as sa_func
+        from sqlalchemy import select as sa_select
+
+        from repowise.core.persistence import (
+            create_engine,
+            create_session_factory,
+            get_session,
+        )
+        from repowise.core.persistence.models import GitMetadata, Repository
+
+        url = get_db_url_for_repo(repo_path)
+        await reconcile_schema_best_effort(url)
+        engine = create_engine(url)
+        sf = create_session_factory(engine)
+        try:
+            async with get_session(sf) as session:
+                repo_result = await session.execute(
+                    sa_select(Repository.id).where(Repository.local_path == str(repo_path))
+                )
+                repo_id = repo_result.scalar_one_or_none()
+                if repo_id is None:
+                    return 0
+                result = await session.execute(
+                    sa_select(sa_func.count())
+                    .select_from(GitMetadata)
+                    .where(
+                        GitMetadata.repository_id == repo_id,
+                        GitMetadata.commit_count_total > 0,
+                    )
+                )
+                return int(result.scalar_one() or 0)
+        finally:
+            await engine.dispose()
+
+    db_path = get_repowise_dir(repo_path) / "wiki.db"
+    if not db_path.exists() and not db_configured():
+        return None
+    try:
+        return run_async(_query())
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "Could not read live Git history coverage for %s: %s", repo_path, exc
+        )
+        return None
+
+
+def _refresh_git_history_coverage(
+    scope: dict[str, Any], live_count: int | None
+) -> bool | None:
+    """Replace stored coverage when readable; None means live coverage is unavailable."""
+    coverage = scope.get("git_history_coverage")
+    if not isinstance(coverage, dict):
+        return False
+    if live_count is None:
+        return None
+
+    count_key = next(
+        (key for key in ("files_with_history", "files_measured", "files_indexed") if key in coverage),
+        None,
+    )
+    if count_key is None:
+        return False
+    stored_count = coverage[count_key]
+    coverage[count_key] = live_count
+    return (
+        isinstance(stored_count, int)
+        and not isinstance(stored_count, bool)
+        and live_count < stored_count
+    )
 
 
 def _working_tree_file_count(repo_path: Path) -> int:
@@ -922,7 +1000,15 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     storage_bytes = _index_storage_bytes(repowise_dir)
     db_path = repowise_dir / "wiki.db"
     has_db = db_path.exists() or db_configured()
+    git_history_is_stale = _refresh_git_history_coverage(
+        scope,
+        _query_git_history_file_count(repo_path)
+        if has_db and scope["git_history_coverage"]
+        else None,
+    )
     incomplete = _incomplete_index(repo_path, state)
+    # A live update past the suspect age, worded as doctor and update word it.
+    stuck_update = stuck_update_line(repo_path)
     pending_lanes = pending_decision_lanes(state, repo_path)
     # An unfinished init has no stamps yet; the resume line covers it.
     rescore = _rescore_pending(state) if incomplete is None else []
@@ -946,6 +1032,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                 "mapping": mapping,
                 "indexed": True,
                 "incomplete": incomplete,
+                "stuck_update_lock": stuck_update,
                 "state": {
                     "last_sync_commit": state.get("last_sync_commit"),
                     "total_pages": state.get("total_pages", 0),
@@ -967,6 +1054,7 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
                 "model_command": model_command(scope),
                 "decision_lanes_pending": list(pending_lanes),
                 "rescore_pending": rescore,
+                "suggestions": [s.to_dict() for s in suggested_for(repo_path)],
             }
         )
         return
@@ -1003,6 +1091,8 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
     state_table.add_column("Key", style="cyan")
     state_table.add_column("Value")
     state_table.add_row("Last sync commit", state.get("last_sync_commit", "—") or "—")
+    if stuck_update is not None:
+        state_table.add_row("Update lock", f"[yellow]{stuck_update}[/yellow]")
     state_table.add_row("Total pages", str(total_pages))
     state_table.add_row("Stale pages", str(stale_pages) if stale_pages is not None else "Unknown")
     state_table.add_row("Provider", state.get("provider", "—") or "—")
@@ -1017,8 +1107,16 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
         )
         eligible = coverage.get("files_eligible", coverage.get("eligible_files", "?"))
         cap = commit_cap_label(scope["git_commit_cap"])
+        coverage_value = f"{measured}/{eligible} files" + (f" ({cap})" if cap else "")
+        if git_history_is_stale is None:
+            coverage_value += " [dim](live coverage unavailable; showing stored value)[/dim]"
+        elif git_history_is_stale:
+            coverage_value += (
+                " [dim](stored coverage is stale; run [bold]repowise update "
+                "--index-only[/bold])[/dim]"
+            )
         state_table.add_row(
-            "Git coverage", f"{measured}/{eligible} files" + (f" ({cap})" if cap else "")
+            "Git coverage", coverage_value
         )
     fp = scope["file_pages"]
     if fp["eligible"] is not None:
@@ -1093,11 +1191,20 @@ def status_command(path: str | None, workspace: bool, no_workspace: bool, fmt: s
             console.print()
         console.print(f"[dim]{_RESCORE_LINES[tuple(rescore)]}[/dim]")
 
-    if incomplete is not None:
-        next_lines = [_incomplete_line(incomplete)]
-    else:
-        next_lines = _next_actions_lines(_load_actions(repo_path))
+    next_lines = _closing_lines(repo_path, incomplete, path)
     if next_lines:
         console.print()
         for line in next_lines:
             console.print(line)
+
+
+def _closing_lines(repo_path: Path, incomplete: dict | None, path: str | None) -> list[str]:
+    """What to do next: resume an unfinished index, or the next actions; then settings."""
+    if incomplete is not None:
+        lines = [_incomplete_line(incomplete)]
+    else:
+        lines = _next_actions_lines(_load_actions(repo_path))
+    settings_line = suggested_line(len(suggested_for(repo_path)), path)
+    if settings_line:
+        lines.append(f"[dim]{settings_line}[/dim]")
+    return lines
