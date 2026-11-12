@@ -1,33 +1,16 @@
 import type { StatsChurn } from "@repowise-dev/types/stats";
 import { formatNumber } from "../lib/format";
 
-/**
- * Lifetime lines written, and how many were later taken back.
- *
- * One bar, three readings. The full width is everything ever written; the
- * hatched tail is what was deleted; what remains is what survived. Deletion
- * reads as erosion of the whole rather than as a second competing bar, which is
- * what a diverging two-sided chart would imply — and "taken back" is a share of
- * the work, not its opposite.
- *
- * The ratio line underneath is the point of the whole component.
- */
 export function ChurnLedger({ data }: { data: StatsChurn }) {
-  if (!data || data.lines_added <= 0) return null;
+  if (!data || (data.lines_added <= 0 && data.lines_deleted <= 0)) return null;
 
-  // Guard the pathological case where a rewrite deletes more than the running
-  // total ever added: clamp so the bar can't invert or overflow its track.
-  const deleted = Math.max(0, Math.min(data.lines_deleted, data.lines_added));
-  const standing = data.lines_added - deleted;
-  const standingPct = (standing / data.lines_added) * 100;
+  const net = data.lines_added - data.lines_deleted;
+  const netPct = data.lines_added > 0 ? (Math.max(0, net) / data.lines_added) * 100 : 0;
 
   const figures = [
-    { label: "Written", value: data.lines_added, tone: "var(--color-text-primary)" },
-    { label: "Taken back", value: data.lines_deleted, tone: "var(--color-text-secondary)" },
-    // `standing`, not the server's `net`: a repo that has deleted more than it
-    // ever added (a big vendored-tree removal) drives net negative, which would
-    // read as "-40,000 still standing" beside a bar showing zero.
-    { label: "Still standing", value: standing, tone: "var(--color-text-primary)" },
+    { label: "Lines added", value: data.lines_added, tone: "var(--color-text-primary)" },
+    { label: "Lines deleted", value: data.lines_deleted, tone: "var(--color-text-secondary)" },
+    { label: "Net historical line change", value: net, tone: "var(--color-text-primary)" },
   ];
 
   return (
@@ -35,29 +18,27 @@ export function ChurnLedger({ data }: { data: StatsChurn }) {
       <div
         className="flex h-11 overflow-hidden rounded-md border border-[var(--color-border-default)]"
         role="img"
-        aria-label={`${formatNumber(data.lines_added)} lines written, of which ${formatNumber(
+        aria-label={`${formatNumber(data.lines_added)} historical line additions and ${formatNumber(
           data.lines_deleted,
-        )} were later deleted`}
+        )} historical line deletions`}
       >
         <div
           className="relative shrink-0 bg-[var(--color-bg-elevated)]"
-          style={{ width: `${standingPct}%` }}
+          style={{ width: `${netPct}%` }}
         >
           <span className="absolute inset-0 flex items-center truncate px-3 font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--color-text-primary)]">
-            {formatNumber(standing)} standing
+            {formatNumber(net)} net change
           </span>
         </div>
         <div
           className="relative flex-1 border-l border-[var(--color-border-default)]"
           style={{
-            // Hatching rather than a flat fill: the deleted share is a texture
-            // over the same track, not a separate quantity beside it.
             background:
               "repeating-linear-gradient(-45deg, var(--color-border-default) 0 6px, transparent 6px 12px)",
           }}
         >
           <span className="absolute inset-0 flex items-center truncate px-3 font-mono text-[10px] uppercase tracking-[0.06em] text-[var(--color-text-secondary)]">
-            {formatNumber(deleted)} cut
+            {formatNumber(data.lines_deleted)} deleted
           </span>
         </div>
       </div>
@@ -79,11 +60,7 @@ export function ChurnLedger({ data }: { data: StatsChurn }) {
       </div>
 
       <p className="text-[15px] text-[var(--color-text-primary)]">
-        For every 100 lines ever written here,{" "}
-        <strong className="font-semibold">
-          {Math.round(data.deleted_per_hundred)} were taken back
-        </strong>
-        .
+        Historical Git diff line counts, not current non-comment lines of code.
       </p>
     </section>
   );

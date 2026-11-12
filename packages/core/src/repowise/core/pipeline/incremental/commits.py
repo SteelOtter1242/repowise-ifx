@@ -109,6 +109,7 @@ async def persist_incremental_commits(
         total_lines_added=totals.total_lines_added,
         total_lines_deleted=totals.total_lines_deleted,
         churn_anchor_sha=totals.churn_anchor_sha,
+        history_pathspecs=totals.history_pathspecs,
     )
 
     with timed(timings, "persist.commits.fix_events"):
@@ -124,6 +125,7 @@ def _churn_prior(repo_row: Any) -> Any:
     history exactly as it always did.
     """
     from repowise.core.ingestion.git_indexer.records import RepoTotals
+    import json
 
     if repo_row is None:
         return None
@@ -135,6 +137,7 @@ def _churn_prior(repo_row: Any) -> Any:
         total_lines_added=repo_row.total_lines_added,
         total_lines_deleted=repo_row.total_lines_deleted,
         churn_anchor_sha=anchor,
+        history_pathspecs=tuple(json.loads(repo_row.settings_json or "{}").get("history_pathspecs", [])),
     )
 
 

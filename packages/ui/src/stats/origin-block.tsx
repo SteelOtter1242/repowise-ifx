@@ -40,7 +40,7 @@ export function OriginBlock({ data }: { data: StatsOrigin }) {
       className="border-l-2 border-[var(--color-border-hover)] pl-5"
     >
       <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--color-text-tertiary)]">
-        Root commit · {foundingDate(data.first_commit_at)}
+        First commit in scope · {foundingDate(data.first_commit_at)}
       </p>
 
       {data.first_commit_subject && (

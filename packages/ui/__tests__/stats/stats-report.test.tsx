@@ -3,6 +3,7 @@ import type { StatsHighlights } from "@repowise-dev/types/stats";
 import { describe, expect, it } from "vitest";
 import { RecordsList } from "../../src/stats/records-list.js";
 import { StatsReport } from "../../src/stats/stats-report.js";
+import { ChurnLedger } from "../../src/stats/churn-ledger.js";
 
 function makeData(overrides: Partial<StatsHighlights["rhythm"]> = {}): StatsHighlights {
   const matrix = Array.from({ length: 7 }, () => Array<number>(24).fill(0));
@@ -67,10 +68,27 @@ function makeData(overrides: Partial<StatsHighlights["rhythm"]> = {}): StatsHigh
 }
 
 describe("StatsReport", () => {
+  it("names historical net change without implying surviving code", () => {
+    render(<ChurnLedger data={{ lines_added: 100, lines_deleted: 140, net: -40, deleted_per_hundred: 140 }} />);
+    expect(screen.getByText("Net historical line change")).toBeInTheDocument();
+    expect(screen.getByText("-40")).toBeInTheDocument();
+    expect(screen.queryByText(/still standing|taken back/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/not current non-comment lines of code/)).toBeInTheDocument();
+  });
+
   it("leads with the size figure and the test ratio", () => {
     render(<StatsReport data={makeData()} />);
     expect(screen.getByText("17,000")).toBeInTheDocument();
     expect(screen.getByText("70 lines of tests")).toBeInTheDocument();
+  });
+
+  it("identifies the shared analysis boundary", () => {
+    render(<StatsReport data={{ ...makeData(), scope: {
+      paths: ["subflows/innovus"], label: "subflows/innovus", exclude_patterns: ["*.pdf"],
+    } }} />);
+    expect(screen.getByText("subflows/innovus")).toBeInTheDocument();
+    expect(screen.getByText(/configured exclusions applied/)).toBeInTheDocument();
+    expect(screen.getByText(/First commit in scope/)).toBeInTheDocument();
   });
 
   it("states the index size when the server measured it", () => {

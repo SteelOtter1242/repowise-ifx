@@ -60,7 +60,7 @@ function fileRows(r: StatsRecords, file: Href): RecordRow[] {
     rows.push({
       key: "day-one",
       title: "Here since day one",
-      primary: `${formatNumber(d.count)} ${d.count === 1 ? "file dates" : "files date"} back to the root commit`,
+      primary: `${formatNumber(d.count)} ${d.count === 1 ? "file dates" : "files date"} back to the first commit in scope`,
       detail: `of ${formatNumber(d.of)} files with a full history`,
     });
   }

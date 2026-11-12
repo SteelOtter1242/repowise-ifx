@@ -87,7 +87,7 @@ function identityStats(data: StatsHighlights): RibbonStat[] {
       ...(origin.total_merge_commits != null
         ? {
             sub: `plus ${formatNumber(origin.total_merge_commits)} merge${origin.total_merge_commits === 1 ? "" : "s"}`,
-            hint: "Non-merge commits reachable from HEAD. Merge commits are counted apart.",
+            hint: "Non-merge commits touching the analysis scope, reachable from HEAD. Merge commits are counted apart.",
           }
         : {}),
     },
@@ -241,6 +241,12 @@ export function StatsReport({
   return (
     <div className="flex flex-col gap-12">
       <div className="flex flex-col gap-8">
+        {data.scope && (
+          <p className="break-words text-xs text-[var(--color-text-secondary)]">
+            Analysis scope: <strong>{data.scope.label}</strong>
+            {data.scope.exclude_patterns.length > 0 ? " · configured exclusions applied" : ""}
+          </p>
+        )}
         <SizeLede data={data} />
         <StatRibbon stats={identityStats(data)} />
         <OriginBlock data={origin} />
