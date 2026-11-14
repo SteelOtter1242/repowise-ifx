@@ -70,7 +70,7 @@ from .incremental import (
     _run_partial_analysis,
 )
 from .mode import _resolve_index_only_mode
-from .options import DocsPass, UpdateOptions, UpdateRun
+from .options import DocsPass, UpdateOptions, UpdateRun, rework_pending
 from .page_generation import _generation_warning_handler as _generation_warning_handler
 from .page_generation import generate_pages, render_stale_structure
 from .persistence import (
@@ -107,6 +107,8 @@ log = structlog.get_logger(__name__)
 
 #: ``state.json`` key: the commit whose run last looked for files with no page.
 FILE_PAGE_FILL_KEY = "file_page_fill_commit"
+#: ``state.json`` key: the commit whose run last planned pages with the full graph.
+STALE_PAGES_PLANNED_KEY = "stale_pages_planned_commit"
 
 
 def _fail_on_embed_failure(
@@ -392,12 +394,13 @@ def _surface_reindex_recommendation(repo_path, verdict, *, emitter: Any, dry_run
     is_flag=True,
     default=False,
     help=(
-        "Take an Index only (`--mode fast`) repo to a full index: backfill the "
-        "full git history and build the documentation. Works without a key: with "
-        "no model configured the documentation is built from code (no model calls, "
-        "no spend); with one, the model writes it after a cost preview. Reuses the "
-        "persisted graph and resumes from the last completed stage. One repo at a "
-        "time (in a workspace, pass --repo <alias>)."
+        "Leave nothing stale. On a full index: bring the new commits in with no "
+        "cascade cap, refresh every structural page, and have the model rewrite "
+        "every stale page it wrote, after one cost preview. On an Index only "
+        "(`--mode fast`) repo or one documented from code: backfill the full git "
+        "history and build the documentation; with no model configured it is "
+        "built from code (no model calls, no spend). One repo at a time (in a "
+        "workspace, pass --repo <alias>)."
     ),
 )
 @click.option(
@@ -793,7 +796,11 @@ def _update_workspace_target(opts: UpdateOptions, run: UpdateRun, target) -> Upd
 
 
 def _full_upgrade(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
-    """``--full``: upgrade the index in place from the persisted graph."""
+    """``--full``: catch a full index up, or upgrade a lesser one from the persisted graph."""
+    from .catch_up import catch_up, is_full_index
+
+    if is_full_index(run.repo_path):
+        return catch_up(opts, run.repo_path)
     if opts.dry_run:
         _render_full_upgrade_dry_run(
             run.repo_path,
@@ -1016,10 +1023,11 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     # Git rows written under older history rules force one full walk.
     run.history_stale = git_history_stale(state)
     run.refresh_git = opts.refresh_git
-    run.git_is_current = bool(
+    # Current but for a config edit: the run that would otherwise take the
+    # config-only path, which a parser change must also keep off.
+    current_but_config = bool(
         run.head
         and run.head == run.base_ref
-        and not run.config.changed
         and (not run.renderer_changed or opts.defer_docs)
         and not run.wiki_rebuild
         and not run.working_tree_diffs
@@ -1027,8 +1035,10 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
         and not run.history_stale
         and not run.refresh_git
     )
-    # A store read, so only asked when the run would otherwise exit.
-    run.extraction_changed = run.git_is_current and parser_changed(run.repo_path)
+    run.git_is_current = current_but_config and not run.config.changed
+    # A store read, so only asked when the run would otherwise exit or take the
+    # config-only path.
+    run.extraction_changed = current_but_config and parser_changed(run.repo_path)
     if run.extraction_changed:
         run.git_is_current = False
     _announce_rework(run)
@@ -1042,7 +1052,27 @@ def _assess_staleness(opts: UpdateOptions, run: UpdateRun) -> None:
     # Pages stale for reasons no commit explains; read only when git is current.
     if run.git_is_current:
         run.stale_pages_deferred = load_actionable_stale_targets(run, opts)
+        _keep_planned_pages_stale(opts, run)
         run.fill_file_pages = _file_pages_to_fill(run, opts)
+
+
+def _keep_planned_pages_stale(opts: UpdateOptions, run: UpdateRun) -> None:
+    """Stale pages a run at this commit left stale wait for the next commit.
+
+    That run held the full graph and left them stale on purpose (the cascade
+    budget). Healing them here would rebuild the whole index for a commit it
+    already indexed, so an update with nothing new stays a no-op; the next
+    update that brings a commit renders them. An uncapped run
+    (``update --full``'s catch-up) renders them now.
+    """
+    from .catch_up import UNCAPPED_CASCADE
+
+    if opts.cascade_budget == UNCAPPED_CASCADE:
+        return
+    if run.state.get(STALE_PAGES_PLANNED_KEY) != run.head:
+        return
+    run.stale_pages_planned = len(run.stale_db_paths) + len(run.stale_deterministic_ids)
+    run.stale_db_paths, run.stale_deterministic_ids = [], set()
 
 
 def _file_pages_to_fill(run: UpdateRun, opts: UpdateOptions) -> bool:
@@ -1117,10 +1147,20 @@ def _already_up_to_date(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
                 "[bold]repowise update --index-only[/bold].[/dim]"
             )
         else:
+            from .catch_up import catch_up_command
+
             console.print(
                 f"[dim]{run.stale_pages_deferred} stale page(s) wait for a model run: "
-                "[bold]repowise generate --stale[/bold].[/dim]"
+                f"[bold]{catch_up_command(run.repo_path)}[/bold].[/dim]"
             )
+    if run.stale_pages_planned:
+        from .catch_up import catch_up_command
+
+        console.print(
+            f"[dim]{run.stale_pages_planned} stale page(s) the last update at this commit "
+            "left stale refresh with the next commit, or now with "
+            f"[bold]{catch_up_command(run.repo_path)}[/bold].[/dim]"
+        )
     if not opts.dry_run:
         _heal_up_to_date_store(opts, run)
     repo_path = run.repo_path
@@ -1245,8 +1285,26 @@ def _tombstone_missing_stale_pages(run: UpdateRun) -> None:
 
 
 def _acquire_update_lock(run: UpdateRun) -> UpdateOutcome | None:
-    """Take the single-flight lock, or leave HEAD pending for the update holding it."""
+    """Take the single-flight lock, or leave HEAD pending for the writer holding it."""
     repo_path, head = run.repo_path, run.head
+    # A running `init` indexes the same store without taking the update lock
+    # (#5512), so its marker is contention in its own right: taking the lock
+    # here would not stop this run writing the store an init is writing.
+    # Defer with the same pending HEAD a held lock leaves, so the next pass
+    # picks this run up once the init has finished.
+    from repowise.core.update_lock import read_init_lock
+
+    init_owner = read_init_lock(repo_path)
+    if init_owner is not None:
+        from repowise.cli.platform import telemetry
+
+        write_update_pending(repo_path, head)
+        console.print(
+            "[yellow]A `repowise init` is running on this repo; "
+            "deferring this update until it finishes.[/yellow]"
+        )
+        telemetry.add_command_outcome(outcome="deferred")
+        return _emit_done(run, UpdateOutcome.DEFERRED)
     existing_lock = try_acquire_update_lock(repo_path, head)
     if existing_lock is not None:
         _report_lock_held(run, existing_lock)
@@ -1354,12 +1412,7 @@ def _nothing_to_do(run: UpdateRun) -> bool:
     return not (
         run.file_diffs
         or run.config.changed
-        or run.renderer_changed
-        or run.wiki_rebuild
-        or run.analyzer_changed
-        or run.extraction_changed
-        or run.history_stale
-        or run.refresh_git
+        or rework_pending(run)
         or run.stale_db_paths
         or run.stale_deterministic_ids
         or run.fill_file_pages
@@ -1402,14 +1455,19 @@ def _no_changed_files(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
 
 
 def _config_change_only(run: UpdateRun) -> bool:
-    """A config edit with no commits to index; those fall through to the full path."""
+    """A config edit with nothing else to do; anything more falls through to the full path.
+
+    A moved version stamp (analyzer, parser, renderer, history) needs the full
+    path, which also records the new config; this one would only record it.
+    ``--defer-docs`` leaves a renderer change to the "up to date" path, as the
+    staleness gate does.
+    """
     config = run.config
     return config.changed and not (
         run.file_diffs
         or config.git_changed
         or run.full_generation
-        or run.history_stale
-        or run.refresh_git
+        or rework_pending(run, defer_renderer=run.defer_docs)
     )
 
 
@@ -1420,6 +1478,11 @@ def _config_only_update(opts: UpdateOptions, run: UpdateRun) -> UpdateOutcome:
         action = "health would be re-scored" if config.health_changed else "state would be updated"
         console.print(f"[yellow]Dry run: {action}. No changes made.[/yellow]")
         return _emit_done(run, UpdateOutcome.DRY_RUN)
+    # Stamps ``run.state``, which both branches below save.
+    if run.scanner_changed:
+        rescan_security_if_changed(
+            repo_path, run.state, list(run.cfg.get("exclude_patterns") or [])
+        )
     if config.health_changed:
         cfg = load_config(repo_path)
         exclude_patterns = list(cfg.get("exclude_patterns") or [])
@@ -1527,11 +1590,7 @@ def _working_tree_only(run: UpdateRun) -> bool:
         and not (
             run.config.health_changed
             or run.full_generation
-            or run.renderer_changed
-            or run.analyzer_changed
-            or run.extraction_changed
-            or run.history_stale
-            or run.refresh_git
+            or rework_pending(run)
         )
     )
 
@@ -1549,6 +1608,11 @@ def _plan_pages(opts: UpdateOptions, run: UpdateRun) -> None:
         if opts.verbose:
             console.print(f"Adaptive cascade budget: [cyan]{cascade_budget}[/cyan]")
     run.cascade_budget = cascade_budget
+    # What this plan leaves stale waits for the next commit, not the next idle run.
+    # Only when it could render stale pages: one without a model leaves them for
+    # an update at this commit that has one.
+    if can_regenerate_pages(run, opts):
+        run.state[STALE_PAGES_PLANNED_KEY] = run.head
     # The builder's cached pagerank spares a full-graph pass.
     from .deterministic import load_stale_file_page_ages
 
@@ -1648,9 +1712,11 @@ def _widen_for_full_render(run: UpdateRun) -> None:
         affected.decay_only = list(dict.fromkeys([*affected.decay_only, *affected.regenerate]))
         split = load_cascade_overflow_split(run.repo_path, affected.regenerate)
         if split and split[0]:
+            from .catch_up import catch_up_command
+
             console.print(
                 f"  {split[0]} pages written by a model are marked stale: run "
-                "[cyan]repowise generate --stale[/cyan] to rewrite them "
+                f"[cyan]{catch_up_command(run.repo_path)}[/cyan] to rewrite them "
                 "(it estimates the cost first)."
             )
 
@@ -1658,6 +1724,7 @@ def _widen_for_full_render(run: UpdateRun) -> None:
 def _report_page_plan(run: UpdateRun) -> None:
     affected = run.affected
     if affected.stale_due_to_budget > 0:
+        from .catch_up import catch_up_command
         from .deterministic import load_cascade_overflow_split
         from .reporting import render_cascade_budget_warning
 
@@ -1667,6 +1734,7 @@ def _report_page_plan(run: UpdateRun) -> None:
             run.cascade_budget,
             affected.stale_due_to_budget,
             load_cascade_overflow_split(run.repo_path, skipped),
+            catch_up_command(run.repo_path),
         )
 
     console.print(f"Pages to regenerate: [cyan]{len(affected.regenerate)}[/cyan]")
@@ -1759,15 +1827,7 @@ def _dead_code_unchanged(run: UpdateRun) -> bool:
     consumes the report. (The knowledge graph takes the report but does not read it.)
     """
     config = run.config
-    if (
-        run.analyzer_changed
-        or run.extraction_changed
-        or run.renderer_changed
-        or run.wiki_rebuild
-        or run.history_stale
-        or run.refresh_git
-        or config.changed
-    ):
+    if rework_pending(run) or config.changed:
         return False
     changed = [path for fd in run.file_diffs for path in (fd.path, fd.old_path) if path]
     if not all(map(_is_prose, changed)):
@@ -2316,6 +2376,8 @@ def _save_docs_state(run: UpdateRun, docs: DocsPass) -> None:
         from .persistence import record_repair_marker
 
         record_repair_marker(state, dict(state), docs.failed_steps)
+        # A failed render retries at this commit.
+        state.pop(STALE_PAGES_PLANNED_KEY, None)
         console.print(
             "[yellow]Some data for this commit range was not persisted; "
             "the next update will re-cover it.[/yellow]"

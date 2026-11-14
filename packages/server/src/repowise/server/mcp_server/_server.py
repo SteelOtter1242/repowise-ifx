@@ -6,11 +6,14 @@ import asyncio
 import contextlib
 import os
 import weakref
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager
 from typing import Any, NoReturn
 
+from mcp import types as mcp_types
 from mcp.server.fastmcp import FastMCP
+from mcp.server.lowlevel import server as _lowlevel
+from mcp.server.session import ServerSession
 from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -323,24 +326,6 @@ async def _cancel_task(task: asyncio.Task) -> None:
     task.cancel()
     with contextlib.suppress(asyncio.CancelledError, Exception):
         await task
-
-
-async def _served_repository_id(factory: Any) -> str | None:
-    """The one row a repo-local store holds, else ``None``.
-
-    Same rule as the CLI's moved-repo lookup: identity is inferred only from
-    the served checkout's own store, and only when it holds one repository.
-    """
-    from sqlalchemy import select
-
-    from repowise.core.persistence.models import Repository
-
-    try:
-        async with factory() as session:
-            rows = (await session.scalars(select(Repository.id).limit(2))).all()
-    except OperationalError:
-        return None
-    return rows[0] if len(rows) == 1 else None
 
 
 async def _abort_startup(*tasks: asyncio.Task) -> None:
@@ -745,8 +730,7 @@ async def _lifespan(server: FastMCP):
         engine, expire_on_commit=False, class_=AsyncSession
     )
 
-    if _state._repo_path and configured_db_url is None:
-        _state._served_repo_id = await _served_repository_id(_state._session_factory)
+    await _state.publish_served_repo_id(_state._session_factory)
 
     _state._fts = FullTextSearch(engine)
     try:
@@ -816,8 +800,29 @@ class _RepowiseMCP(FastMCP):
         state = getattr(request, "scope", {}).get("state") or {}
         return state.get("principal")
 
+    def _client_slug(self) -> str | None:
+        """The agent slug of the client in this request, or None outside one."""
+        try:
+            session = self._mcp_server.request_context.session
+        except LookupError:
+            return None
+        from repowise.core.agents.identity import resolve_client_identity
+
+        info = getattr(getattr(session, "client_params", None), "clientInfo", None)
+        return resolve_client_identity(getattr(info, "name", None))
+
     async def list_tools(self):  # type: ignore[override]
-        tools = await super().list_tools()
+        from repowise.server.mcp_server._tool_selection import (
+            mark_always_loaded,
+            session_tool_names,
+        )
+
+        tools = mark_always_loaded(await super().list_tools())
+        client = self._client_slug()
+        if client is not None:
+            names = session_tool_names(client)
+            if names is not None:
+                tools = [t for t in tools if t.name in names]
         principal = self._request_principal()
         if principal is None:
             return tools
@@ -856,22 +861,22 @@ class _RepowiseMCP(FastMCP):
 
 # Hosts that defer tool schemas show the model only tool names and this
 # string, so it says when to call; tests pin the key lines and a length cap.
-_INSTRUCTIONS = (
-    "repowise indexes this repository's code graph, git history and "
-    "decisions. One call here often replaces several text searches and "
-    "file reads.\n"
-    "- Use search_codebase(query) to find an identifier or literal: `lines` "
-    "(path, line, kind, text) are read from live files; `complete: true` "
-    "means every match.\n"
-    '- Use get_context(targets=[symbol], include=["references"]) before a '
-    "rename: a `complete` list is the whole edit set. On a directory, "
-    'include=["files"] lists its files and tests.\n'
-    "- Use get_answer(question) for one how/where/why question per call.\n"
-    "- Use get_risk before editing a widely imported file, get_change_risk "
-    "before committing a multi-file change, get_why before changing an "
-    "established pattern. Skip them for one-line fixes.\n"
-    "- Targets with uncommitted edits are flagged: index facts for them "
-    "predate the edit.\n"
+# Every line or clause that names a tool is keyed by it and kept only when the
+# server serves that tool: a host calls a named tool even when it is unlisted.
+_TOOL_LINES = {
+    "search_codebase": "- search_codebase(query) finds an identifier or literal: `lines` are read "
+    "from live files; `complete: true` means every match.",
+    "get_context": '- get_context(targets=[symbol], include=["references"]) before a rename: a '
+    '`complete` list is the whole edit set. include=["files"] on a directory '
+    "lists its files and tests.",
+    "get_answer": "- get_answer(question): one how/where/why question per call.",
+}
+_CHECK_CLAUSES = {
+    "get_risk": "get_risk before editing a widely imported file",
+    "get_change_risk": "get_change_risk before committing",
+    "get_why": "get_why before changing an established pattern",
+}
+_NO_INDEX_LINE = (
     "No index: tell the user to run 'repowise init --yes --no-prose' (no "
     "API key or model calls). Suggest it, do not run it yourself."
 )
@@ -883,16 +888,29 @@ _WORKSPACE_TOOL_LINES = {
 }
 
 
-def _instructions(enabled: Iterable[str] = (), repo_line: str | None = None) -> str:
-    """The server instructions, naming a workspace tool only when it is served.
+def _instructions(
+    enabled: Iterable[str] | None = None,
+    repo_line: str | None = None,
+) -> str:
+    """The server instructions, naming a tool only when it is served.
 
+    *enabled* is the surface the server serves; ``None`` (before any
+    selection) names every core tool but no workspace tool.
     *repo_line* says what get_why holds for the served repository.
     """
-    text = f"{_INSTRUCTIONS}\n{repo_line}" if repo_line else _INSTRUCTIONS
-    lines = [line for name, line in _WORKSPACE_TOOL_LINES.items() if name in enabled]
-    if not lines:
-        return text
-    return f"{text}\nIn this workspace, use {' and '.join(lines)}."
+    served = set(enabled) if enabled is not None else set(_TOOL_LINES) | set(_CHECK_CLAUSES)
+    lines = ["repowise indexes this repository's code graph, git history and decisions."]
+    lines += [line for name, line in _TOOL_LINES.items() if name in served]
+    clauses = [clause for name, clause in _CHECK_CLAUSES.items() if name in served]
+    if clauses:
+        lines.append(f"- {', '.join(clauses)}.")
+    lines.append(_NO_INDEX_LINE)
+    if repo_line and "get_why" in served:
+        lines.append(repo_line)
+    workspace = [line for name, line in _WORKSPACE_TOOL_LINES.items() if name in served]
+    if workspace:
+        lines.append(f"In this workspace, use {' and '.join(workspace)}.")
+    return "\n".join(lines)
 
 
 mcp = _RepowiseMCP(
@@ -900,6 +918,69 @@ mcp = _RepowiseMCP(
     instructions=_instructions(),
     lifespan=_lifespan,
 )
+
+#: The instructions one session's client reads, by its agent slug. Set with
+#: the boot selection; None (no selection yet) sends the boot text to all.
+_client_instructions: Callable[[str], str] | None = None
+
+
+def _select_surface(repo_path: str | None, tools: str | list[str] | None) -> set[str]:
+    """Trim *mcp* to the selected surface and set the instructions it sends.
+
+    The boot text names the boot surface. A session's own text names only the
+    tools its client is listed (:func:`session_tool_names`), so a client given
+    the core profile is not told to call a tool it never sees.
+    """
+    global _client_instructions
+    from repowise.server.mcp_server._tool_selection import (
+        apply_tool_selection,
+        session_tool_names,
+    )
+
+    enabled = apply_tool_selection(mcp, repo_path=repo_path, override=tools)
+    repo_line = decisions_line(repo_path)
+    mcp._mcp_server.instructions = _instructions(enabled, repo_line)
+
+    def for_client(client: str) -> str:
+        listed = session_tool_names(client)
+        return _instructions(enabled if listed is None else listed, repo_line)
+
+    _client_instructions = for_client
+    return enabled
+
+
+class _ClientSession(ServerSession):
+    """A session that answers ``initialize`` with its own client's instructions.
+
+    The initialize reply carries the instructions and is the first moment the
+    server knows the client, so the text is chosen there. Other servers in the
+    process, and this one before any selection, keep the SDK's behaviour.
+    """
+
+    async def _received_request(self, responder: Any) -> None:
+        request = responder.request.root
+        if (
+            isinstance(request, mcp_types.InitializeRequest)
+            and _client_instructions is not None
+            and self._init_options.server_name == mcp.name
+        ):
+            from repowise.core.agents.identity import resolve_client_identity
+
+            # This leans on SDK internals; if they move, the boot text goes out
+            # rather than the handshake failing.
+            try:
+                client = resolve_client_identity(request.params.clientInfo.name)
+                self._init_options = self._init_options.model_copy(
+                    update={"instructions": _client_instructions(client)}
+                )
+            except Exception:
+                _log.warning("repowise MCP: sending the boot instructions", exc_info=True)
+        await super()._received_request(responder)
+
+
+# The low-level server builds each session from this module name; there is no
+# session-class hook. Read at session creation, so every transport gets it.
+_lowlevel.ServerSession = _ClientSession
 _share_lifespan(mcp._mcp_server)
 # FastMCP takes no version argument, and without one the handshake's
 # serverInfo.version reports the installed ``mcp`` SDK's version.
@@ -924,14 +1005,11 @@ def create_mcp_server(
     _state._repo_path = repo_path
     _state._force_single_repo = not workspace_mode
     from repowise.server.mcp_server import ensure_full_surface
-    from repowise.server.mcp_server._tool_selection import apply_tool_selection
 
     # Tool modules import lazily now, so a server has to ask for the full
     # surface before it can advertise (or trim) it.
     ensure_full_surface()
-
-    enabled = apply_tool_selection(mcp, repo_path=repo_path, override=tools)
-    mcp._mcp_server.instructions = _instructions(enabled, decisions_line(repo_path))
+    _select_surface(repo_path, tools)
     return mcp
 
 
@@ -1081,6 +1159,27 @@ def _run_network_transport(transport: str, host: str, port: int) -> None:
     mcp.run(transport=transport)
 
 
+def _load_native_libraries() -> None:
+    """Load numpy before the stdio transport starts reading stdin.
+
+    On Windows, loading numpy's OpenBLAS DLL while a read is pending on the
+    stdin pipe never returns: its start-up waits behind the read, the read
+    waits for the client, the client waits for the reply. The SDK keeps a read
+    pending all session, and tools first import numpy mid-call (networkx
+    pagerank, lancedb), so that call hung. Any thread hangs; only loading it
+    before a read is pending avoids it. numpy alone covers what tools load
+    (pagerank, scipy.sparse, pyarrow, lancedb) in about 0.15 s. scipy's own
+    Fortran modules (``scipy.linalg``, ``scipy.stats``) hang too; a tool that
+    starts importing one adds it here.
+    """
+    from repowise.core.blas_threads import limit_blas_threads
+
+    limit_blas_threads()  # before numpy, even when run_mcp is reached without the CLI
+    # A broken install fails in the tool that needs it, not at startup.
+    with contextlib.suppress(ImportError):
+        import numpy  # noqa: F401
+
+
 def _run_stdio_transport() -> int:
     """Run the stdio transport; returns how many stray stdout writes it saw."""
     # stdout is the JSON-RPC channel on stdio, so every log line written there
@@ -1096,6 +1195,7 @@ def _run_stdio_transport() -> int:
     from repowise.server.mcp_server._watchdog import start_parent_watchdog
 
     start_parent_watchdog()
+    _load_native_libraries()
     # The SDK writes frames through stdout's buffer, so anything arriving at
     # the text layer is a stray print. The guard moves it to stderr, counts it,
     # and the count is what names the session protocol_corrupted.
@@ -1138,11 +1238,9 @@ def run_mcp(
         _state._repo_path = repo_path
         _state._force_single_repo = not workspace_mode
         from repowise.server.mcp_server import ensure_full_surface
-        from repowise.server.mcp_server._tool_selection import apply_tool_selection
 
         ensure_full_surface()
-        enabled = apply_tool_selection(mcp, repo_path=repo_path, override=tools)
-        mcp._mcp_server.instructions = _instructions(enabled, decisions_line(repo_path))
+        _select_surface(repo_path, tools)
     except BaseExceptionGroup as group:
         _raise_group_leaf(group, transport)
 

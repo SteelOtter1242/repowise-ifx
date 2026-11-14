@@ -280,6 +280,53 @@ async def persist_incremental_symbols(
     await reconcile_symbols_for_files(session, repo_id, reconcile_paths, symbols)
 
 
+async def stored_symbol_complexity(session: Any, repo_id: str) -> dict[str, int]:
+    """``{symbol_id: complexity_estimate}`` as the last health run stored it, zeros left out."""
+    from sqlalchemy import select
+
+    from repowise.core.persistence.models import WikiSymbol
+
+    rows = await session.execute(
+        select(WikiSymbol.symbol_id, WikiSymbol.complexity_estimate).where(
+            WikiSymbol.repository_id == repo_id
+        )
+    )
+    return {sid: int(value) for sid, value in rows if value}
+
+
+def apply_stored_complexity(
+    parsed_files: list[Any] | None, stored: dict[str, int], skip_paths: set[str] | frozenset = frozenset()
+) -> None:
+    """Set each symbol's ``complexity_estimate`` from *stored*, outside *skip_paths*.
+
+    A parse leaves every symbol at the parser default and only health analysis
+    measures complexity. An update analyses the changed files alone, so they go
+    in *skip_paths* and keep the values this run measured.
+    """
+    for pf in parsed_files or []:
+        if pf.file_info.path in skip_paths:
+            continue
+        for sym in pf.symbols:
+            sid = getattr(sym, "id", None) or f"{pf.file_info.path}::{sym.name}"
+            if value := stored.get(sid):
+                sym.complexity_estimate = value
+
+
+async def restore_stored_complexity(
+    session: Any, repo_id: str, parsed_files: list[Any] | None, measured_paths: list[str]
+) -> None:
+    """Give the symbols outside *measured_paths* the complexity their last health run measured.
+
+    Left at the parser default, the update's parse ranks spotlights unlike
+    init (the deselection sweep retires pages init keeps), and a symbol write
+    widened to every file by a parser change stores the default over every
+    measured value.
+    """
+    if parsed_files:
+        stored = await stored_symbol_complexity(session, repo_id)
+        apply_stored_complexity(parsed_files, stored, set(measured_paths or ()))
+
+
 async def persist_symbol_analysis(
     session: Any,
     repo_id: str,
@@ -756,10 +803,13 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     """Whether the graph holds every row the store does for the files it covers.
 
     Short when a synthetic-edge pass failed, or when a traversed file that
-    failed to parse had graph rows before: its symbols are missing, so every
-    caller's edge into it reads as gone. A file that has never parsed had no
-    rows to lose, as the last persisted graph (``previous_seed_edges``) shows;
-    without that snapshot any unparsed file counts as short.
+    failed to parse had graph rows before that the graph no longer holds: its
+    symbols are missing, so every caller's edge into it reads as gone. The
+    last persisted graph (``previous_seed_edges``) shows which rows a file
+    had. A file that never parsed had none, a bare file node with no edge
+    carries nothing a caller can lose, and rows the update restored
+    (``restore_unparsed_graph_rows``) are not lost; without that snapshot any
+    unparsed file counts as short.
     """
     if not getattr(graph_builder, "synthetic_edges_complete", True):
         return False
@@ -770,10 +820,30 @@ def _graph_is_complete(graph_builder: Any, parsed_files: list[Any]) -> bool:
     previous = getattr(graph_builder, "previous_seed_edges", None)
     if previous is None:
         return False
-    return not any(
-        node_id in unparsed or attrs.get("file_path") in unparsed
+    return not _lost_unparsed_rows(graph_builder.graph(), previous, unparsed)
+
+
+def _lost_unparsed_rows(graph: Any, previous: dict[str, list], unparsed: set[str]) -> bool:
+    """Whether an unparsed file had a symbol or an edge that *graph* no longer holds."""
+    owned = {
+        node_id
         for node_id, attrs in previous["nodes"]
+        if node_id in unparsed or attrs.get("file_path") in unparsed
+    }
+    if not owned:
+        return False
+    if any(node_id not in graph for node_id in owned - unparsed):
+        return True
+    return any(
+        (source in owned or target in owned)
+        and not _holds_edge(graph, source, target, attrs.get("edge_type", "imports"))
+        for source, target, attrs in previous["edges"]
     )
+
+
+def _holds_edge(graph: Any, source: str, target: str, edge_type: str) -> bool:
+    data = graph.get_edge_data(source, target)
+    return data is not None and data.get("edge_type", "imports") == edge_type
 
 
 async def _prune_vanished_symbol_nodes(

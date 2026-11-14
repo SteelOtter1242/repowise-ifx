@@ -19,7 +19,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from repowise.cli.helpers import console, run_async
+from repowise.cli.helpers import console, resolve_max_file_pages, run_async
 from repowise.core.persistence import (
     load_stale_structural_file_paths as load_stale_structural_file_paths,
 )
@@ -264,6 +264,7 @@ def _render_pages(
             language=cfg.get("language", "en"),
             enable_onboarding=flag(cfg.get("enable_onboarding"), True),
             wiki_style=cfg.get("wiki_style", "comprehensive"),
+            max_file_pages=resolve_max_file_pages(config=cfg),
         )
 
         # Only build a store when there is a real embedder to build it with.
@@ -533,17 +534,10 @@ def hydrate_symbol_complexity(repo_path: Path, parsed_files: list, paths: set[st
     """
     if not paths:
         return
+    from repowise.core.pipeline.persist import apply_stored_complexity
+
     stored = run_async(_load_symbol_complexity(repo_path))
-    if not stored:
-        return
-    for pf in parsed_files:
-        if pf.file_info.path not in paths:
-            continue
-        for sym in pf.symbols:
-            sid = getattr(sym, "id", None) or f"{pf.file_info.path}::{sym.name}"
-            value = stored.get(sid)
-            if value:
-                sym.complexity_estimate = value
+    apply_stored_complexity([pf for pf in parsed_files if pf.file_info.path in paths], stored)
 
 
 async def _load_symbol_complexity(repo_path: Path) -> dict[str, int]:
@@ -552,21 +546,14 @@ async def _load_symbol_complexity(repo_path: Path) -> dict[str, int]:
 
     engine = create_engine(get_db_url_for_repo(repo_path))
     try:
-        from sqlalchemy import select as sa_select
-
         from repowise.core.persistence.crud import get_repository_by_path
-        from repowise.core.persistence.models import WikiSymbol
+        from repowise.core.pipeline.persist import stored_symbol_complexity
 
         async with get_session(create_session_factory(engine)) as session:
             repo = await get_repository_by_path(session, str(repo_path))
             if repo is None:
                 return {}
-            rows = await session.execute(
-                sa_select(WikiSymbol.symbol_id, WikiSymbol.complexity_estimate).where(
-                    WikiSymbol.repository_id == repo.id
-                )
-            )
-            return {sid: int(value or 0) for sid, value in rows}
+            return await stored_symbol_complexity(session, repo.id)
     except Exception:
         return {}
     finally:
@@ -724,7 +711,13 @@ async def _load_cascade_overflow_split(
             rows = await session.execute(
                 sa_select(Page.page_type, Page.target_path, Page.metadata_json).where(
                     Page.page_type.in_(
-                        ["file_page", "module_page", "flow_page", "scc_page", *_REPO_WIDE_MODEL_TYPES]
+                        [
+                            "file_page",
+                            "module_page",
+                            "flow_page",
+                            "scc_page",
+                            *_REPO_WIDE_MODEL_TYPES,
+                        ]
                     ),
                     Page.freshness_status != "tombstone",
                 )

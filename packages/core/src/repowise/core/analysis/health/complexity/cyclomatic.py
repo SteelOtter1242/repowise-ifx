@@ -39,11 +39,7 @@ def _is_operator_token(node: Node, lmap: LanguageNodeMap) -> bool:
             tok = child.text
             if tok in (b"&&", b"||", b"and", b"or"):
                 return True
-    return (
-        node.type in ("&&", "||")
-        and node.parent is not None
-        and node.parent.type == "let_chain"
-    )
+    return node.type in ("&&", "||") and node.parent is not None and node.parent.type == "let_chain"
 
 
 _BODY_FIELD_NAMES = (
@@ -65,6 +61,7 @@ _ELSE_IF_NODE_KINDS = frozenset(
         "if_statement",
         "if_expression",
         "elif_clause",
+        "elif_expression",
         "elsif",
         "elseif",
         "else_if_clause",
@@ -129,7 +126,9 @@ def _is_elif_continuation(node: Node) -> bool:
     special-case. The AST shape differs per grammar:
 
     - Python: a dedicated ``elif_clause`` node (always a continuation).
+    - F#: a dedicated ``elif_expression`` node (always a continuation).
     - Ruby: a dedicated ``elsif`` node (always a continuation).
+    - Tcl: a named ``elseif`` node (always a continuation).
     - PHP: a dedicated ``else_if_clause`` node for ``elseif`` (always a
       continuation); ``else if`` is wrapped in an ``else_clause`` as below.
     - TypeScript / Rust / C++: the else-if is wrapped in an ``else_clause``.
@@ -142,7 +141,7 @@ def _is_elif_continuation(node: Node) -> bool:
     # Tcl's ``elseif`` is a named node; PHP's is an unnamed keyword token inside ``else_if_clause``.
     if node.type == "elseif" and not node.is_named:
         return False
-    if node.type in ("elif_clause", "elsif", "elseif", "else_if_clause"):
+    if node.type in ("elif_clause", "elif_expression", "elsif", "elseif", "else_if_clause"):
         return True
     parent = node.parent
     if parent is None:
@@ -876,7 +875,9 @@ def _strip(node: Node) -> tuple[Node, bool]:
 
 def _is_operator(node: Node, lmap: LanguageNodeMap) -> bool:
     """An operator token, not an operand: ``&&`` / ``kAnd`` / Dart's operator node."""
-    return node.text in _OPERATOR_TEXTS or (node.child_count == 0 and _is_boolean_operator(node, lmap))
+    return node.text in _OPERATOR_TEXTS or (
+        node.child_count == 0 and _is_boolean_operator(node, lmap)
+    )
 
 
 def _chain_operands(node: Node, lmap: LanguageNodeMap, top: bool = True) -> list[Node] | None:

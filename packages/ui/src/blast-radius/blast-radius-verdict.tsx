@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState, type ReactNode } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, FileText } from "lucide-react";
 import type {
   AffectedSignal,
   BlastRadiusResponse,
@@ -10,7 +10,7 @@ import type {
   ChangeReview,
 } from "@repowise-dev/types/blast-radius";
 import { isWeak, riskySpots, type FileMarks, type Reach } from "./blast-map-model";
-import { blastPromptInput, missingPartners, ownerName, testsLimited } from "./blast-prompt-input";
+import { blastPromptInput, missingPartners, missingPartnersTotal, ownerName, testsLimited } from "./blast-prompt-input";
 import { count, reviewStatus, roughCount, type ReviewStatus } from "./review-status";
 import { HEALTH_BAND_LABEL, bandForScore, formatScore } from "@repowise-dev/types/health";
 import { AiPromptButton } from "../health/ai-prompt-button";
@@ -189,6 +189,11 @@ function TestList({ impact }: { impact: Result["test_impact"] }) {
           {all ? "Show fewer" : `Show all ${formatNumber(tests.length)}`}
         </button>
       )}
+      {(impact?.recommendations_omitted ?? 0) > 0 && (
+        <p className={NONE}>
+          The first {formatNumber(tests.length)} of {formatNumber(impact!.recommendations_total)} are listed here.
+        </p>
+      )}
     </>
   );
 }
@@ -341,7 +346,7 @@ function MissingPartners({ result, fileHref }: { result: Result; fileHref: Href 
           </span>
         </Row>
       ))}
-      {partners.length > 3 && <li className={NONE}>{partners.length} in all, under the details below.</li>}
+      {partners.length > 3 && <li className={NONE}>{formatNumber(missingPartnersTotal(result))} in all, under the details below.</li>}
     </ul>
   );
 }
@@ -372,7 +377,7 @@ function Stat({ figure, label }: { figure: string; label: string }) {
 }
 
 function Stats({ reach, total, analyzed, tests }: { reach: Reach; total: number; analyzed: number; tests: ReturnType<typeof testsFigure> }) {
-  const files = reach.files.length;
+  const files = reach.filesTotal;
   return (
     // The glossary button sits beside the list, not in it: a <dl> holds only terms and definitions.
     <div className="flex flex-wrap items-baseline gap-x-6 gap-y-1.5">
@@ -453,6 +458,8 @@ export interface BlastRadiusVerdictProps {
   healthCheck?: ChangeHealthCheckResponse | undefined;
   /** Quiet actions after the test command (the health check's run button). */
   extraActions?: ReactNode;
+  /** This review as Markdown for a coding agent; omit to hide the link. */
+  markdownHref?: string | undefined;
   /**
    * The change's score and tests, as `repowise risk` gives them: undefined for
    * a hand-picked file set, null when the server could not build them.
@@ -463,6 +470,22 @@ export interface BlastRadiusVerdictProps {
   /** Where the health check stands, for the list of what was not checked. */
   health?: HealthLane | undefined;
   fileHref?: Href;
+}
+
+/** The review as Markdown: a quiet action, styled like Copy test command. */
+function MarkdownLink({ href }: { href: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      title="This review as plain Markdown, for a coding agent to read"
+      className="inline-flex h-7 max-sm:h-10 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-elevated)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-focus-ring)]"
+    >
+      <FileText className="h-3.5 w-3.5" aria-hidden />
+      Markdown for agents
+    </a>
+  );
 }
 
 /**
@@ -479,6 +502,7 @@ export function BlastRadiusVerdict({
   change,
   healthCheck,
   extraActions,
+  markdownHref,
   review,
   reviewUnavailable,
   health = "not_a_change",
@@ -488,7 +512,7 @@ export function BlastRadiusVerdict({
   const total = changedTotal ?? changedFiles.length;
   const plan = review ? testsPlan(review) : null;
   const tests = testsFigure(review, result.test_impact?.recommendations_total ?? 0);
-  const partners = missingPartners(result).length;
+  const partners = missingPartnersTotal(result);
   const status = useMemo(
     () =>
       reviewStatus({
@@ -537,6 +561,7 @@ export function BlastRadiusVerdict({
           />
           {extraActions}
           <CopyTests result={result} plan={plan} />
+          {markdownHref && <MarkdownLink href={markdownHref} />}
         </div>
       </div>
 
