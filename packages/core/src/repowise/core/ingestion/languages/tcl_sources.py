@@ -49,8 +49,6 @@ def _source_site(node: Node, targets: dict[str, str]) -> tuple[Node, str] | None
     raw = (node.text or b"").decode("utf-8", "replace").strip()
     target = targets.get(raw)
     return (node, target) if target is not None else None
-
-
 class TclSourceIndex:
     """Cache syntax sites and their namespace projections for each sourcing file."""
 
