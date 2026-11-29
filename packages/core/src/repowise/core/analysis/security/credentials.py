@@ -68,7 +68,8 @@ _REGEX_VALUE = re.compile(
     r"\[\^?[^\]]*\w-\w[^\]]*\][+*?{]"
     r"|\A\^.*\([^()]*\|[^()]*\).*\$\Z"
 )
-_OWN_NAME_VALUE = re.compile(r"[A-Za-z_-]+")
+# ``$`` joins a namespace to a key in JavaScript names (``SECRETS$ADD_SECRET``).
+_OWN_NAME_VALUE = re.compile(r"[A-Za-z_$-]+")
 _CONSTANT_NAME = re.compile(r"[A-Z][A-Z0-9_]*")
 _KEY_NAME_VALUE = re.compile(r"[a-z]+(?:[_-][a-z]+)+|[a-z_]*_[a-z_]*")
 # Uppercase env-var names and sentinels can have short version numbers. Four
@@ -87,10 +88,17 @@ _REFERENCE_PATH_VALUE = re.compile(
 )
 
 
+# Filled in when it runs: a whole-value shell variable (``"$CI_KEYSTORE_PASSWORD"``,
+# uppercase like an environment name, so ``$ecretPass1`` stays a key) or a XAML
+# markup extension (``{Binding Text, ElementName=Box}``, ``{StaticResource Key}``).
+_FILLED_IN_VALUE = re.compile(r"\$[A-Z_][A-Z0-9_]*|\{[A-Za-z][\w.:]*[\s,][^{}]*\}")
+
+
 def _is_own_name_value(value: str, name: str) -> bool:
     """Whether a letter-only constant holds its own name or a suffix of it."""
     if not _OWN_NAME_VALUE.fullmatch(value):
         return False
+    # ``$`` is kept: ``pass$word`` is not the name ``password``.
     normalized_name = re.sub(r"[_-]", "", name).lower()
     normalized_value = re.sub(r"[_-]", "", value).lower()
     return bool(normalized_name) and normalized_name.endswith(normalized_value)
@@ -98,7 +106,7 @@ def _is_own_name_value(value: str, name: str) -> bool:
 
 def _assignment_name(prefix: str) -> str:
     """Name assigned to the literal immediately following *prefix*."""
-    assignment = re.search(r"([A-Za-z_][A-Za-z0-9_-]*)\s*=\s*['\"]?$", prefix)
+    assignment = re.search(r"([A-Za-z_$][A-Za-z0-9_$-]*)\s*=\s*['\"]?$", prefix)
     return assignment.group(1) if assignment else ""
 
 
@@ -122,7 +130,7 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         return mixed >= 3 or (mixed >= 2 and len(val) >= 12)
     if kind not in _KEYWORD_KINDS:
         return True
-    if name.lower() in _KEYWORD_EXCLUDED_NAMES:
+    if name.lower().rsplit("$", 1)[-1] in _KEYWORD_EXCLUDED_NAMES:
         return False
     value = val.strip()
     if kind == "hardcoded_secret" and (
@@ -143,7 +151,23 @@ def _is_secret_value(kind: str, val: str, name: str = "") -> bool:
         or _REGEX_VALUE.search(value)
         or _is_plain_word(value)
         or bool(_REFERENCE_PATH_VALUE.fullmatch(value))
+        or bool(_FILLED_IN_VALUE.fullmatch(value))
+        or _is_sentence(value)
         or value.startswith("--")
+    )
+
+
+def _is_sentence(value: str) -> bool:
+    """Three or more plain words, punctuated as prose: a message, not a key.
+
+    ``"Signing configuration password not set."`` The punctuation is what keeps
+    a passphrase (``correct horse battery staple``) a key, as does a digit or a
+    mixed-case word.
+    """
+    words = [word.rstrip(".,;:!?") for word in value.split()]
+    punctuated = value.endswith((".", "!", "?")) or "," in value
+    return punctuated and len(words) >= 3 and all(
+        word.isalpha() and (word.islower() or word.istitle() or word.isupper()) for word in words
     )
 
 

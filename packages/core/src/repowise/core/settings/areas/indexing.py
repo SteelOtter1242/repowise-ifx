@@ -133,6 +133,13 @@ SETTINGS: tuple[Setting, ...] = (
         "SQL dialect for parsing .sql files (a sqlglot name such as postgres).",
     ),
     _s(
+        "compile_commands",
+        "str",
+        None,
+        "Where compile_commands.json is, for C and C++ include paths: the file or its "
+        "folder, relative to the repo root or absolute. Unset: the repo root, then build/.",
+    ),
+    _s(
         "forges.hosts",
         "mapping",
         {},
@@ -227,6 +234,13 @@ SETTINGS: tuple[Setting, ...] = (
         minimum=0,
     ),
     _e(
+        "REPOWISE_STRICT_GRAPH",
+        "bool",
+        False,
+        "Re-raise a file's resolution error in graph build instead of skipping that file.",
+        internal=True,
+    ),
+    _e(
         "REPOWISE_KG_CURATION",
         "bool",
         True,
@@ -255,5 +269,14 @@ SETTINGS: tuple[Setting, ...] = (
         None,
         "Where the machine's cache signing key lives.",
         internal=True,
+    ),
+    _s(
+        "contracts.in_repo",
+        "bool",
+        False,
+        "Extract this repo's HTTP, gRPC, socket and topic contracts into "
+        ".repowise/contracts.json on init and update, and link callers to routes across its services.",
+        # Read by the next init or update. wiki.db does not depend on it, so
+        # turning it on or off rebuilds nothing (``state_only`` in repo_config).
     ),
 )

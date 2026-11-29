@@ -18,9 +18,10 @@ import click
 
 from repowise.cli.errors import reasoned_error
 from repowise.cli.exit_codes import EXIT_CODES_HELP
-from repowise.cli.helpers import console, get_head_commit, resolve_repo_path
+from repowise.cli.helpers import console, get_head_commit, get_repowise_dir, resolve_repo_path
 from repowise.cli.ui import WARN
 from repowise.core.analysis.health.coverage import PARSERS as COVERAGE_PARSERS
+from repowise.core.cache_seal import sweep_orphan_temps
 from repowise.core.generation.folder_coverage import parse_folder_coverage
 from repowise.core.generation.languages import SUPPORTED_LANGUAGES
 from repowise.core.generation.styles import list_styles, resolve_style
@@ -155,9 +156,9 @@ def _check_folder_coverage(
     "--embedder",
     "embedder_name",
     default=None,
-    type=click.Choice(["gemini", "openai", "openrouter", "ollama", "edenai", "mock"]),
+    type=click.Choice(["gemini", "openai", "openrouter", "ollama", "fastembed", "edenai", "mock"]),
     help=(
-        "Embedder for RAG: gemini | openai | openrouter | ollama | edenai | mock "
+        "Embedder for RAG: gemini | openai | openrouter | ollama | fastembed | edenai | mock "
         "(default: auto-detect)."
     ),
 )
@@ -602,6 +603,8 @@ def _run_init(opts: InitOptions) -> None:
                 "Run `repowise init` again when it finishes."
             )
         try:
+            if not opts.dry_run:
+                sweep_orphan_temps(get_repowise_dir(repo_path))
             _run_single_repo(opts, repo_path, start)
         finally:
             release_update_lock(repo_path)
@@ -611,6 +614,16 @@ def _run_single_repo(opts: InitOptions, repo_path: Any, start: float) -> None:
     run = _prepare_single_repo(opts, repo_path, start)
     if run is None:
         return
+    if get_head_commit(repo_path) is None:
+        # Taken before indexing reads the files, so an edit during the run is
+        # detected by the next update rather than recorded as indexed.
+        from repowise.core.ingestion.content_baseline import snapshot
+
+        run.content_snapshot = snapshot(
+            repo_path,
+            exclude_patterns=run.exclude_patterns,
+            include_submodules=opts.include_submodules,
+        )
     index_repository(run)
     # Before anything is written for an agent: an index of nothing helps no one.
     if not opts.resume and not getattr(run.result, "file_count", 0):

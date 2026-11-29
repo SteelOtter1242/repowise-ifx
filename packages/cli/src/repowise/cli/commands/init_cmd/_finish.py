@@ -9,7 +9,11 @@ from typing import Any
 
 import structlog
 
-from repowise.cli.commands._index_outcome import record_index_outcome, refresh_read_snapshots
+from repowise.cli.commands._index_outcome import (
+    record_index_outcome,
+    refresh_read_snapshots,
+    refresh_repo_contracts,
+)
 from repowise.cli.editor_setup import (
     is_editor_setup_disabled,
     register_editor_clients,
@@ -28,6 +32,7 @@ from repowise.cli.helpers import (
 from repowise.cli.state_persistence import build_kg_state, save_knowledge_graph_json
 from repowise.cli.ui import OK, mascot, print_stage, progress_steps
 from repowise.cli.ui.glyphs import glyph
+from repowise.core.analysis.decisions import mining_state
 from repowise.core.decision_lanes import record_decision_lanes
 from repowise.core.docs_mode import docs_mode_state_fields
 from repowise.core.generation.styles import DEFAULT_STYLE
@@ -202,7 +207,11 @@ def _search_scope(run: InitRun) -> dict[str, Any]:
     if not result.generated_pages:
         # Fast mode has no pages for reindex to embed.
         return {"full_text": "unavailable", "semantic": "unavailable", "next_command": None}
-    semantic = semantic_search_status(run.scope_embedder, getattr(result, "embed_failed_pages", 0))
+    semantic = semantic_search_status(
+        run.scope_embedder,
+        getattr(result, "embed_failed_pages", 0),
+        getattr(result, "vector_store", None),
+    )
     return {
         "full_text": "available",
         "semantic": semantic,
@@ -289,6 +298,11 @@ def _base_state(run: InitRun) -> dict[str, Any]:
     record_decision_lanes(
         base_state, repo_path, ran_with_model=decision_llm_client(run) is not None
     )
+    # The ledger has to read "ran" from the first status page: init's
+    # extraction is the only one this index has had (#6031).
+    mining_state.record_extraction_report(
+        base_state, getattr(result, "decision_report", None), head
+    )
     keep_prior_documentation(base_state, prior_state, run_mode)
     base_state["include_submodules"] = run.opts.include_submodules
     from repowise.core.pipeline.incremental.feature import stamp_graph_update
@@ -356,6 +370,12 @@ def write_run_state(run: InitRun) -> None:
             save_key=opts.save_key,
         )
         _stamp_test_run(run)
+    from repowise.core.ingestion.content_baseline import drop_baseline, save_baseline
+
+    if run.content_snapshot is None:
+        drop_baseline(run.repo_path)
+    else:
+        save_baseline(run.repo_path, run.content_snapshot)
 
 
 def _stamp_test_run(run: InitRun) -> None:
@@ -420,6 +440,8 @@ def _write_editor_files(run: InitRun, steps: Any) -> list[Path]:
     # Before the editor files, which quote Fix first from these views.
     with steps.step("views"):
         refresh_read_snapshots(repo_path)
+    # Opt-in; off, it reads one setting and writes nothing.
+    refresh_repo_contracts(repo_path)
     if not editor_setup:
         return write_editor_project_files(
             console, repo_path, options=run.editor_options, no_editor_setup=True

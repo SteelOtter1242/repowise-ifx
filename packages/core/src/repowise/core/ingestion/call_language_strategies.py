@@ -201,6 +201,10 @@ def _is_member_function(symbol: Symbol | None) -> bool:
     )
 
 
+def _is_std_scope(scope: str) -> bool:
+    return scope == "std" or scope.startswith("std::")
+
+
 def _is_free_function(symbol: Symbol | None) -> bool:
     """A function outside every class, not a macro body (``TEST_F``) that may sit in one."""
     return (
@@ -242,7 +246,7 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
     # package qualifier never reaches the typed fallback.
     "go": _LanguageCallStrategies(
         free=("_resolve_go_same_package",),
-        member=("_resolve_go_package_call",),
+        member=("_resolve_go_package_call", "_resolve_go_package_var_call"),
         member_fallback=_TYPED_RECEIVER,
     ),
     # Kotlin shares the JVM tiers and the typed-receiver fallback. Java takes
@@ -331,7 +335,30 @@ _LANGUAGE_CALL_STRATEGIES: dict[str, _LanguageCallStrategies] = {
         inherited_typed_receiver=True,
         inherited_fields=True,
     ),
+    # A Ruby constant resolves through the Zeitwerk index, as an import would:
+    # ``Foo.new`` runs ``Foo#initialize`` and ``FooJob.perform_later`` runs
+    # ``FooJob#perform``. A receiver named after a model (``@conversation``)
+    # is typed by that Rails convention, after every other tier declined.
+    "ruby": _LanguageCallStrategies(
+        constructor=("_resolve_ruby_constant_call",),
+        member_fallback=("_resolve_ruby_conventional_receiver",),
+    ),
 }
+
+# Class-level calls that run an instance method of the receiver class.
+# ActiveJob (``perform_later``/``perform_now``) and Sidekiq (``perform_async``,
+# ``perform_in``, ``perform_at``) enqueue or run ``perform``.
+_RUBY_CLASS_CALL_TARGETS: dict[str, str] = {
+    "new": "initialize",
+    "perform_later": "perform",
+    "perform_now": "perform",
+    "perform_async": "perform",
+    "perform_in": "perform",
+    "perform_at": "perform",
+}
+
+# ``conversation`` / ``@conversation`` / ``@@conversation``: a snake_case name.
+_RUBY_CONVENTIONAL_RECEIVER = re.compile(r"^@{0,2}([a-z][a-z0-9]*(?:_[a-z0-9]+)*)$")
 
 
 def _csharp_lookup_levels(
@@ -406,6 +433,10 @@ class LanguageStrategiesMixin:
         # Perl packages and their parents (lazy PerlPackageIndex)
         self._perl_index: PerlPackageIndex | None = None
 
+        # Rails / Zeitwerk autoload index (lazy RailsIndex; None outside Rails)
+        self._rails_index: Any = None
+        self._rails_index_built = False
+
         # C/C++ same-target resolution (lazy CppWorkspaceIndex)
         self._cpp_index: Any = None
         self._cpp_index_built = False
@@ -446,8 +477,9 @@ class LanguageStrategiesMixin:
         ws = get_or_build_cargo_workspace_index(ctx)
         if ws:
             for crate in ws.crates:
-                normalized = crate.name.replace("-", "_")
-                self._rust_crate_src[normalized] = crate.src_dir
+                for import_name in crate.import_names:
+                    # First crate wins, as CargoWorkspaceIndex.lookup does.
+                    self._rust_crate_src.setdefault(import_name, crate.src_dir)
         return self._rust_crate_src
 
     def _get_go_index(self) -> Any:
@@ -875,16 +907,23 @@ class LanguageStrategiesMixin:
         (``Slice(s)``). A caller named in capitals is a macro body (``TEST_F``),
         which may sit inside a class, and a caller that is not a function may
         be a class whose member bodies the parse folded in, so both are left alone.
+
+        A qualifier no repository type answers to names a namespace or a
+        library class, never the callee's class: ``detail::compare(..)`` is no
+        member ``compare``, nor a ``friend`` defined in a class body, which
+        only argument lookup finds.
         """
         if self._language_of(file_path) not in ("c", "cpp"):
             return False
         scope = call.scope_name or ""
-        if scope == "std" or scope.startswith("std::"):
+        if _is_std_scope(scope):
             return True
-        if call.receiver_call is not None or scope:
+        if call.receiver_call is not None:
             return False
         callee = self._symbols_by_id.get(callee_id)
         caller = self._symbols_by_id.get(call.caller_symbol_id or "")
+        if scope:
+            return self._cpp_qualifier_misses_member(scope, callee)
         if not self._is_cpp_member_function(callee):
             return False
         assert callee is not None
@@ -896,6 +935,89 @@ class LanguageStrategiesMixin:
         return not self._cpp_class_reaches(
             file_path, caller, bare_type_name(callee.parent_name or "")
         )
+
+    def _cpp_chain_is_guess(self, file_path: str, call: CallSite, callee_id: str) -> bool:
+        """Is *callee_id* only a name match for a C++ call on a returned value (``a().m()``)?
+
+        Such a call reaches the bare-name tiers when the inner call's return
+        type is unknown. ``m`` is then a member of that unknown type: never a
+        free function, and not *callee_id*'s class when another repository
+        class declares a member ``m`` too. Picking one of those is a guess, so
+        the call is left edgeless. Ceiling: a name one repository class
+        declares still binds, even when the value is a library type's.
+        """
+        if call.receiver_call is None or self._language_of(file_path) != "cpp":
+            return False
+        callee = self._symbols_by_id.get(callee_id)
+        if callee is None or callee.kind != "method" or not callee.parent_name:
+            return True
+        return len(self._cpp_member_owners_of(call.target_name)) > 1
+
+    def _cpp_member_owners_of(self, name: str) -> frozenset[str]:
+        """The repository C++ classes that may declare a member function *name*, as type ids.
+
+        The method index keys a member on its class's bare name, so every class
+        of that name counts: ``a::Rule`` and ``b::Rule`` are two owners.
+        """
+        if self._cpp_member_owners is None:
+            owners: dict[str, set[str]] = {}
+            for (parent, method), entries in self._global_methods.items():
+                if any(self._is_cpp_class_method(sym_id) for _, sym_id in entries):
+                    owners.setdefault(method, set()).update(
+                        identity[0]
+                        for _, identity, _ in self._declared_types_named(bare_type_name(parent))
+                    )
+            self._cpp_member_owners = {k: frozenset(v) for k, v in owners.items()}
+        return self._cpp_member_owners.get(name, frozenset())
+
+    def _cpp_typed_chain(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+        type_name: str,
+        found: tuple[str, str] | None,
+        inner_callee: str | None,
+    ) -> tuple[bool, ResolvedCall | None]:
+        """A C++ chain on a value of known type *type_name*, as ``(handled, edge)``.
+
+        It binds the method the class of that name declares or, lacking one,
+        the one method its ancestors declare. A method found only
+        repository-wide binds when the includes reach that class (see
+        ``_cpp_chain_type``). It is refused where that class, whose whole
+        lineage the repository holds, neither declares nor inherits the method.
+        Anything else is left to the bare-name tiers.
+        """
+        chain_type = self._cpp_chain_type(type_name, file_path, inner_callee)
+        if chain_type is None:
+            return False, None
+        type_id, reached, unique = chain_type
+        # *found* was looked up by bare name: with a same-named rival it may be the rival's.
+        found = found if unique else None
+        if found is not None and found[1] != "global":
+            return True, self._return_typed_call(caller_id, found[0], found[1], call.line)
+        # A repository-wide *found* may be another class's (a caller-side alias): ask the class.
+        member = self._cpp_chain_member(type_id, call, caller_id)
+        if reached and member is not None:
+            return True, self._return_typed_call(caller_id, member, "import", call.line)
+        is_class = self._symbols_by_id[type_id].kind in ("class", "struct")
+        return member is None and is_class and self._lineage_is_in_repo(type_id), None
+
+    def _cpp_chain_member(self, type_id: str, call: CallSite, caller_id: str) -> str | None:
+        """*type_id*'s own method of *call*'s name, else the one its ancestors declare."""
+        own = self._declares(type_id, call.target_name)
+        if own is not None or self._symbols_by_id[type_id].kind not in ("class", "struct"):
+            return own
+        # A base's declaration hides the one further up a single-inheritance chain.
+        return self._ancestor_method(type_id, call.target_name, caller_id, class_chain_first=True)
+
+    def _is_cpp_class_method(self, sym_id: str) -> bool:
+        """A C++ member function, not a constructor, of a class the repository declares."""
+        symbol = self._symbols_by_id.get(sym_id)
+        if symbol is None or symbol.language != "cpp" or symbol.kind != "method":
+            return False
+        parent = bare_type_name(symbol.parent_name or "")
+        return symbol.name != parent and bool(self._declared_types_named(parent))
 
     def _cpp_class_reaches(self, file_path: str, caller: Symbol | None, owner: str) -> bool:
         """May a bare call in member *caller* name a member of class *owner*?
@@ -929,18 +1051,22 @@ class LanguageStrategiesMixin:
     ) -> ResolvedCall | None:
         """The one free function of the call's name the caller's file or its includes declare.
 
-        Asked when the flat tiers answered an unqualified call with a member it
-        cannot reach, since that member may have hidden a free one there.
-        Ceiling: namespaces are recorded on no symbol, so a free function in a
-        namespace the caller never opens still answers, as in the flat tiers.
+        Asked when the flat tiers answered a call with a member it cannot
+        reach, since that member may have hidden a free one there. A qualified
+        call takes one only from a namespace its qualifier names.
+        Ceiling: an unqualified call does not check namespaces, so a free
+        function in a namespace the caller never opens still answers, as in
+        the flat tiers.
         """
-        if call.scope_name:
+        scope = call.scope_name
+        if _is_std_scope(scope or ""):
             return None
         found = [
             sym_id
             for path in self._cpp_include_closure(file_path)
             if (sym_id := self._file_top_level.get(path, {}).get(call.target_name))
             and getattr(self._symbols_by_id.get(sym_id), "kind", None) == "function"
+            and (not scope or self._cpp_in_namespace(sym_id, bare_type_name(scope)))
         ]
         settled = self._collapse_declarations(found)
         if len(settled) != 1 or caller_id in settled:
@@ -949,6 +1075,83 @@ class LanguageStrategiesMixin:
         if self._symbol_paths_by_id.get(sym_id) == file_path:
             return ResolvedCall(caller_id, sym_id, 0.95, call.line, "same_file")
         return ResolvedCall(caller_id, sym_id, 0.85, call.line, "import_merged")
+
+    def _cpp_namespace_function(
+        self, file_path: str, call: CallSite, caller_id: str, hit: ResolvedCall | None
+    ) -> ResolvedCall | None:
+        """The function namespace-qualified *call* means: *hit* unless that namespace holds another.
+
+        ``detail::compare(..)`` inside a member ``compare`` reads to the flat
+        tiers as recursion, and inside a free ``vformat_to`` as that function.
+        A hit the namespace's blocks do not hold stays when they hold no single
+        rival, since a block a macro opens is no symbol.
+        """
+        if hit is not None and self._cpp_in_namespace(
+            hit.callee_id, bare_type_name(call.scope_name or "")
+        ):
+            return hit
+        return self._cpp_free_rival(file_path, call, caller_id) or hit
+
+    def _cpp_names_repo_namespace(self, file_path: str, call: CallSite) -> bool:
+        """Does C++ *call*'s qualifier name a repository namespace and no type?"""
+        scope = call.scope_name
+        if not scope or self._language_of(file_path) != "cpp" or self._cpp_names_type(scope):
+            return False
+        return bool(self._cpp_namespaces_named(bare_type_name(scope)))
+
+    def _cpp_qualifier_misses_member(self, scope: str, callee: Symbol | None) -> bool:
+        """Is *callee* a member or in-class friend a qualifier naming no type cannot reach?"""
+        return (
+            _is_member_function(callee)
+            and bool(self._declared_types_named(bare_type_name(callee.parent_name or "")))
+            and not self._cpp_names_type(scope)
+        )
+
+    def _cpp_names_type(self, scope: str) -> bool:
+        """Does qualifier *scope* name a repository class, struct, enum or type alias?"""
+        name = bare_type_name(scope)
+        return bool(self._declared_types_named(name)) or any(
+            self._symbols_by_id[sym_id].kind == "type_alias"
+            for sym_id in self._global_symbols.get(name, ())
+        )
+
+    def _cpp_namespaces_named(self, name: str) -> dict[str, tuple[tuple[int, int], ...]]:
+        """``{file: ((start, end), ..)}`` of the C++ namespace blocks the repository opens as *name*.
+
+        Read from the parsed symbols: the blocks one file reopens share an id.
+        Ceiling: a block is matched by its own name, so ``a::detail`` and
+        ``b::detail`` are one namespace here.
+        """
+        blocks = self._cpp_namespace_blocks.get(name)
+        if blocks is None:
+            paths = {
+                self._symbol_paths_by_id[sym_id] for sym_id in self._global_symbols.get(name, ())
+            }
+            blocks = {}
+            for path in paths:
+                spans = tuple(
+                    (symbol.start_line, symbol.end_line)
+                    for symbol in getattr(self._parsed_files.get(path), "symbols", ())
+                    if symbol.name == name and symbol.kind == "module" and symbol.language == "cpp"
+                )
+                if spans:
+                    blocks[path] = spans
+            self._cpp_namespace_blocks[name] = blocks
+        return blocks
+
+    def _cpp_in_namespace(self, sym_id: str, namespace: str) -> bool:
+        """Is function *sym_id* declared in namespace *namespace*, in a block or as ``namespace::f``?
+
+        Ceiling: a block a macro opens (``BEGIN_NAMESPACE``) is no symbol.
+        """
+        symbol = self._symbols_by_id.get(sym_id)
+        if symbol is None:
+            return False
+        if symbol.parent_name and bare_type_name(symbol.parent_name) == namespace:
+            return True
+        path = self._symbol_paths_by_id.get(sym_id, "")
+        spans = self._cpp_namespaces_named(namespace).get(path, ())
+        return any(start <= symbol.start_line <= end for start, end in spans)
 
     def _is_cpp_member_function(self, symbol: Symbol | None) -> bool:
         """Is *symbol* a member function a bare call from outside its class cannot reach?
@@ -1428,6 +1631,108 @@ class LanguageStrategiesMixin:
             return ResolvedCall(caller_id, target, 0.93, line, "receiver_same_file")
         return ResolvedCall(caller_id, target, 0.90, line, origin)
 
+    def _get_rails_index(self) -> Any:
+        """The repository's Zeitwerk index; None outside a Rails app.
+
+        The graph build hands in the one its type-reference pass already built
+        (see ``CallResolver``); a resolver built standalone makes its own.
+        """
+        if not self._rails_index_built:
+            self._rails_index_built = True
+            if self._repo_path:
+                from pathlib import Path
+
+                from .resolvers.ruby_rails import build_rails_index
+
+                self._rails_index = build_rails_index(Path(self._repo_path))
+        return self._rails_index
+
+    def _ruby_method_in(self, path: str, owner: str, method: str) -> str | None:
+        """The method *method* that class *owner* declares in the file at *path*.
+
+        *owner* is the constant's last segment, and a declaring class keyed
+        ``Api::V1::Foo`` (compact) or ``Foo`` both match ``Foo``; another class
+        in the same file never does.
+        """
+        found = {
+            sym_id
+            for (cls, name), sym_id in self._file_methods.get(path, {}).items()
+            if name == method and (cls == owner or cls.endswith(f"::{owner}"))
+        }
+        return next(iter(found)) if len(found) == 1 else None
+
+    def _resolve_ruby_constant_call(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+    ) -> ResolvedCall | None:
+        """``Foo.new`` → ``Foo#initialize``; ``FooJob.perform_later`` → ``FooJob#perform``.
+
+        ``new`` and the job enqueuers are no symbol of the repository, so no
+        other tier can bind them. The receiver constant is resolved through
+        the Zeitwerk index from the caller's file, which is as good as an
+        import. A namespaced receiver arrives as its last segment (see
+        ``ruby.scm``), so ``A::Foo.new`` is looked up as ``Foo``.
+        """
+        method = _RUBY_CLASS_CALL_TARGETS.get(call.target_name)
+        receiver = call.receiver_name or ""
+        if method is None or not receiver[:1].isupper():
+            return None
+        index = self._get_rails_index()
+        if index is None:
+            return None
+        written = self._ruby_written_receiver(file_path, call)
+        target = index.resolve(written, file_path)
+        owner = bare_type_name(written)
+        callee = self._ruby_method_in(target, owner, method) if target else None
+        if callee is None or callee == caller_id:
+            return None
+        return ResolvedCall(caller_id, callee, 0.88, call.line, "receiver_import")
+
+    def _ruby_written_receiver(self, file_path: str, call: CallSite) -> str:
+        """The receiver as written at the call: ``Billing::Invoice`` where the site holds ``Invoice``.
+
+        ``ruby.scm`` captures only a namespaced receiver's last segment, which
+        the class index keys on; the Zeitwerk lookup needs the whole path, or
+        ``Billing::Invoice.new`` binds to a top-level ``Invoice``. Read back
+        off the call's line; a line that does not show the call as expected
+        leaves the captured name.
+        """
+        lines = self._lines_of(file_path)
+        text = lines[call.line - 1] if 0 < call.line <= len(lines) else ""
+        receiver = re.escape(call.receiver_name or "")
+        pattern = rf"((?:::)?(?:[A-Z]\w*::)*{receiver})\s*\.\s*{re.escape(call.target_name)}\b"
+        m = re.search(pattern, text)
+        return m.group(1) if m else (call.receiver_name or "")
+
+    def _resolve_ruby_conventional_receiver(
+        self,
+        file_path: str,
+        call: CallSite,
+        caller_id: str,
+    ) -> ResolvedCall | None:
+        """``@conversation.toggle_status`` → ``Conversation#toggle_status``.
+
+        Rails names a variable after the model it holds. The receiver is
+        camelized, resolved through the Zeitwerk index, and bound only when
+        that class's file declares the method. Ceiling: a variable named after
+        a model but holding something else binds wrongly when the model also
+        declares the method, so the edge carries the global tier's confidence.
+        """
+        m = _RUBY_CONVENTIONAL_RECEIVER.match(call.receiver_name or "")
+        index = self._get_rails_index() if m is not None else None
+        if index is None:
+            return None
+        constant = "".join(part.capitalize() for part in m.group(1).split("_"))
+        target = index.resolve(constant, file_path)
+        if target is None or target == file_path:
+            return None
+        callee = self._ruby_method_in(target, constant, call.target_name)
+        if callee is None:
+            return None
+        return ResolvedCall(caller_id, callee, 0.75, call.line, "receiver_typed_global")
+
     def _resolve_apex_namespace_type(
         self,
         file_path: str,
@@ -1545,7 +1850,10 @@ class LanguageStrategiesMixin:
         that name.
         """
         name = call.target_name
+        # A C++ construction never names a C# type, even in a repo holding both.
         if call.receiver_name or name not in self._csharp_type_names:
+            return None
+        if self._language_of(file_path) in ("c", "cpp"):
             return None
         arity = self._constructed_arity(file_path, call)
         found = None if arity is None else self._csharp_type_in_scope(file_path, name, arity)

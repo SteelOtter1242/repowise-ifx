@@ -27,6 +27,7 @@ from ...ingestion.package_roots import package_roots_above
 from ...ingestion.parse_cache import ParseCache
 from ...ingestion.parser import parse_file
 from ...test_paths import is_test_related_path
+from .. import MAX_CHANGE_ANALYSIS_FILE_BYTES as MAX_FILE_BYTES
 from ..health import (
     HealthAnalyzer,
     HealthFileMetricData,
@@ -38,9 +39,6 @@ from ..health.walk_cache import HealthWalkCache
 
 if TYPE_CHECKING:
     from .index_inputs import IndexInputs
-
-#: Files above this size are skipped rather than parsed on both sides.
-MAX_FILE_BYTES = 1_500_000
 
 
 def language_of(path: str) -> str | None:
@@ -233,12 +231,14 @@ class RevisionHealthAnalyzer:
 
 
 def _parse_one(info: FileInfo, raw: bytes, cache: ParseCache | None) -> ParsedFile:
+    # No macro facts: these bytes may be another revision's, and the parse is
+    # cached under the plain key the index reads when it has no facts either.
     if cache is None:
-        return parse_file(info, raw)
+        return parse_file(info, raw, None)
     content_hash = compute_content_hash(raw)
     parsed = cache.get(info, content_hash)
     if parsed is None:
-        parsed = parse_file(info, raw)
+        parsed = parse_file(info, raw, None)
         # Before the graph build, which mutates the parse in place.
         cache.put(parsed, content_hash)
     return parsed

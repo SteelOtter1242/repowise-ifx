@@ -820,6 +820,14 @@ class TestGoCallAssignments:
         body = "func f() {\n\td, err := New()\n}"
         assert scan_call_assignments(body, "go") == (CallAssignment(2, "d", None, "New"),)
 
+    def test_a_generic_call(self) -> None:
+        body = "func f() {\n\tx := New[T](cfg)\n}"
+        assert scan_call_assignments(body, "go") == (CallAssignment(2, "x", None, "New"),)
+
+    def test_a_generic_qualified_call_with_nested_type_args(self) -> None:
+        body = "func f() {\n\tx := pkg.New[Pair[int, string]](cfg)\n}"
+        assert scan_call_assignments(body, "go") == (CallAssignment(2, "x", "pkg", "New"),)
+
     def test_arguments_may_span_lines_and_quote_parens(self) -> None:
         body = 'func f() {\n\td := New(\n\t\t")", `(`,\n\t)\n\td.Run()\n}'
         assert [a.name for a in scan_call_assignments(body, "go")] == ["d"]
@@ -955,6 +963,13 @@ class TestClassScope:
         source = "class C {\nprivate final CacheLoader loader;\n}"
         assert fields(source, "java", [])["loader"] == "CacheLoader"
 
+    def test_a_java_field_named_by_capitals(self) -> None:
+        source = (
+            "class C {\npublic static final ImmutableSet<Kind>\n"
+            "    KINDS = ImmutableSet.of(Kind.A);\n}"
+        )
+        assert fields(source, "java", [])["KINDS"] == "ImmutableSet"
+
     def test_a_local_inside_a_method_is_not_a_field(self) -> None:
         source = "class C {\nvoid run() {\nCacheLoader loader = a();\n}\n}"
         assert fields(source, "java", [(2, 4)]) == {}
@@ -1052,6 +1067,49 @@ class TestCppDeclarations:
     def test_the_shapes_it_reads(self, body: str, expected: dict[str, str]) -> None:
         assert declared_types(body, "cpp") == expected
 
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("Iterator* const iter_;", {"iter_": "Iterator"}),
+            ("Context *const ctx_;", {"ctx_": "Context"}),
+            ("class Pool* pool_;", {"pool_": "Pool"}),
+            ("const Poly* prev, *poly, *next;", {"prev": "Poly", "poly": "Poly", "next": "Poly"}),
+            ("Node* a = nullptr, *b = f(1, 2), c;", {"a": "Node", "b": "Node", "c": "Node"}),
+        ],
+    )
+    def test_the_field_and_declarator_forms_it_reads(
+        self, body: str, expected: dict[str, str]
+    ) -> None:
+        assert declared_types(body, "cpp") == expected
+
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("void f(Slice key, int n);", {"key": "Slice"}),
+            ("Slice a, b(3);", {"a": "Slice"}),
+            ("Slice a, b) {", {"a": "Slice"}),
+            ("x = y < z, w;", {}),
+            ('Label a = "x, q;";', {"a": "Label"}),
+            ("typedef Foo a, b;", {"a": "Foo"}),
+            ("total = a * b, c;", {"b": "a"}),
+            ("Foo a{1}, b;", {"a": "Foo"}),
+            ("Peer * factor, item;", {"factor": "Peer"}),
+            ("Peer* a = make<int, item == 0>(), *b;", {"a": "Peer"}),
+        ],
+    )
+    def test_a_list_that_ends_no_declaration_adds_no_later_name(
+        self, body: str, expected: dict[str, str]
+    ) -> None:
+        """Only a list closed by ``;`` declares its later names."""
+        assert declared_types(body, "cpp") == expected
+
+    def test_a_later_declarator_of_a_field_list_is_a_field(self) -> None:
+        source = "class Host {\n  Peer a, *b;\n};\n"
+        assert {(d.name, d.closer) for d in scan_declarations(source, "cpp")} == {
+            ("a", ";"),
+            ("b", ";"),
+        }
+
     def test_a_method_declaration_is_not_a_variable(self) -> None:
         """The commonest line in a C++ header, and the reason ``(`` cannot close.
 
@@ -1060,9 +1118,46 @@ class TestCppDeclarations:
         """
         assert declared_types("Status doIt(int x);", "cpp") == {}
 
-    def test_a_constructed_local_is_given_up_rather_than_guessed(self) -> None:
-        """Same exclusion seen from the other side: a real declaration, dropped."""
-        assert declared_types("BtRequestMessage msg(0, 16);", "cpp") == {}
+    @pytest.mark.parametrize(
+        ("body", "expected"),
+        [
+            ("BtRequestMessage msg(0, 16);", {"msg": "BtRequestMessage"}),
+            ("EdgeEnv env(this, EdgeEnv::kShellEscape);", {"env": "EdgeEnv"}),
+            ("GraphViz graph(&state_,\n    &disk_);", {"graph": "GraphViz"}),
+            ("for (Cursor it(str); it.ok(); it.next()) {}", {"it": "Cursor"}),
+            ("for (Node* node : nodes) {}", {"node": "Node"}),
+            ("for (const Edge& edge : edges) {}", {"edge": "Edge"}),
+            ("auto peer = new Peer(1, 2);", {"peer": "Peer"}),
+            ("auto* peer = new Peer;", {"peer": "Peer"}),
+            ("auto spec = Spec{1};", {"spec": "Spec"}),
+            ("auto buf = detail::counting_buffer<>();", {"buf": "counting_buffer"}),
+            ("auto rule = std::unique_ptr<Rule>(new Rule(name));", {"rule": "Rule"}),
+        ],
+    )
+    def test_a_constructed_local_is_typed(self, body: str, expected: dict[str, str]) -> None:
+        assert declared_types(body, "cpp") == expected
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "Peer make(Config);",
+            "Peer make(const Config&);",
+            "Peer make(int);",
+            "Peer make();",
+            "Peer make(config) {",
+            "Peer make(x) const;",
+            "return a * b(c);",
+            "for (auto* node : nodes) {}",
+            "auto peer = makePeer(1);",
+            "auto peer = makePeer();",
+            "auto spec = Spec(s).Clone();",
+            "auto spec = Spec{1}.Clone();",
+            "auto peer = new Peer(1)\n  ->Next();",
+        ],
+    )
+    def test_a_function_declaration_or_call_is_not_a_construction(self, body: str) -> None:
+        """``T name(..)`` also declares a function, and ``auto x = f(..)`` is typed by ``f``."""
+        assert declared_types(body, "cpp") == {}
 
     def test_auto_names_no_type(self) -> None:
         assert declared_types("auto it = m.begin();", "cpp") == {}

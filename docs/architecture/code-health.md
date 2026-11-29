@@ -243,7 +243,9 @@ Notes:
 - **`prior_defect`** counts non-merge fix commits in the trailing ~6 months, classified by
   the **same keyword rule the defect benchmark labels with** (`_constants.is_fix_commit`)
   and anchored to the index's `as_of` (the indexed commit's date), so a T0 checkout never
-  sees post-T0 fixes. Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
+  sees post-T0 fixes. The count also includes commits that an `issue-source` plugin
+  linked to a `bug` or `incident` issue.
+  Its **neutral 1.0 weight is by design**: correlation ≈ +0.59 with
   `change_entropy` and +0.38 with churn, coefficient ≈ +0.02, Popt gain within noise. It
   ships for its **explanatory** value and catches a few files the others miss.
 - **`coverage_gradient`** makes coverage **continuous**: the binary gates fire only below
@@ -352,8 +354,11 @@ findings decided (TP / (TP + FP), unsure left out), from its latest blind judgin
 | `complex_conditional` | c 2/5, cpp 3/8, csharp 2/8, dart 1/5, fsharp 3/5, go 3/8, java 3/8, javascript 2/5, kotlin 2/8, objectivec 3/5, php 3/5, python 3/8, ruby 2/5, rust 1/8, typescript 1/8 |
 | `god_class` | csharp 3/8, kotlin 1/5, python 3/6, scala 3/5, typescript 2/7 |
 
-Languages are file tags: `.tsx` files are `typescript`, `.jsx` files `javascript`; Vue,
-Svelte, Astro and Razor files keep their own tags and are not listed.
+Languages are file tags: `.tsx` files are `typescript`, `.jsx` files `javascript`. Vue and
+Svelte files keep their own tags but are parsed as TypeScript buffers (their `<script>`
+blocks sit at byte-identical offsets in a valid TS buffer), so their cells are aliased to
+the `typescript` cells: a `.vue` or `.svelte` file never scores differently from the `.ts`
+it contains. Astro and Razor files keep their own tags and are not listed.
 
 The inverse, `scoring._SCORED_ONLY_IN`, maps a marker to the only languages where it
 scores; in every other language it behaves like an `_ADVISORY_BY_LANGUAGE` cell. It holds
@@ -426,7 +431,7 @@ would need a written rationale and a recalibration corpus.
 ### 6.2 Validation and calibration
 
 Headline results (jEdit 4.0 / 4.1 held out with no git history, structural markers only): [layer page](../layers/CODE_HEALTH.md#accuracy-and-limits) and
-[BENCHMARKS.md](../BENCHMARKS.md#code-health-predicts-defects).
+[BENCHMARKS.md](../BENCHMARKS.md#code-health-that-predicts-bugs).
 
 - **Protocol.** Files scored at a commit T0 before the bug window, in a detached worktree
   whose history stops at T0; labels are the next six months of fix commits;
@@ -490,6 +495,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 <details>
 <summary>Path-role and dormant-function details</summary>
 
+- Tooling includes a root `cmake/` of CMake modules and the scripts they run, and
+  scripts (Python, shell, batch, PowerShell, Perl) under a capitalised `Tools/` folder at
+  any depth; a lower-case nested `tools/` is often a product package and stays production.
 - Tooling includes Dart's `tool/` scripts and build files by type anywhere: Gradle,
   CMake, Makefiles, Bazel, MSBuild props/targets, root `setup.py`, `noxfile.py`,
   crate-root `build.rs`, bundler configs.
@@ -533,6 +541,10 @@ runs it over growing data).
 
 - A "Break up" reason says what splitting buys: smaller, easier parts, and less
   duplication when part is a copy. "Due" means `now` or `next`.
+- A function-size finding borrows a stored Extract Method plan as its step only when the
+  plan removes at least 10% of the function's CCN or 5 decisions, whichever is smaller
+  (a staged plan counts every stage; `plan_steps._meaningful_step`). With no such plan
+  the item keeps its place, target and size, shows no step, and no plan leads it.
 - A finding whose first step borrows a plan that still leaves a function above the bar
   keeps its tier, and the step says so.
 - An Extract Method step finds its lines by their start and end text (line numbers move

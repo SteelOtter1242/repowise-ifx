@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from repowise.core.analysis.changed_lines import shallow_roots
+from repowise.core.author_identity import TRAILER_PERSON_RE, accountable_human
+from repowise.core.changelist import split_changelist
 
 from ._constants import _CODE_EXTENSIONS
 
@@ -94,6 +96,22 @@ class _CommitRec:
     # The commit only moved this file (a rename row with 0/0 lines). It counts
     # as one of the file's commits but credits nobody with ownership.
     pure_move: bool = False
+    # The person ownership credits when a coding agent authored the commit
+    # (``author_identity.accountable_human``); None keeps the author.
+    credit: tuple[str, str] | None = None
+    # The Perforce changelist a depot mirror's trailer named, cut from the text.
+    changelist: str | None = None
+
+
+def commit_credit(header: dict) -> tuple[str, str] | None:
+    """:attr:`_CommitRec.credit` for one parsed commit header."""
+    return accountable_human(
+        header["author_name"],
+        header["author_email"],
+        header.get("committer_name"),
+        header.get("committer_email"),
+        header.get("body"),
+    )
 
 
 def _tz_offset_minutes(iso: str) -> int | None:
@@ -138,7 +156,9 @@ def _parse_commit_record(record: str) -> tuple[dict, list[str]] | None:
     body. Returns ``(header, numstat_lines)`` or ``None`` if the record is
     malformed (too few fields). ``header`` keys mirror :class:`_CommitRec`
     fields except ``added``/``deleted`` (the caller attributes churn), plus
-    ``parents`` (the commit's parent shas).
+    ``parents`` (the commit's parent shas) and ``changelist`` (the Perforce
+    changelist a depot mirror's trailer names, or ``None``). The trailer is cut
+    from ``subject`` and ``body``, so no stored or prompted text carries it.
     """
     parts = record.split(_FIELD_SEP)
     if len(parts) < 10:
@@ -165,6 +185,7 @@ def _parse_commit_record(record: str) -> tuple[dict, list[str]] | None:
         ts = 0
 
     parent_shas = tuple(p for p in parents.split() if p)
+    subject, body, changelist = split_changelist(subject, "\n".join(body_lines))
     header = {
         "sha": sha,
         "author_name": an or "unknown",
@@ -179,7 +200,8 @@ def _parse_commit_record(record: str) -> tuple[dict, list[str]] | None:
         # contains the traced change).
         "parents": parent_shas,
         "subject": subject,
-        "body": "\n".join(body_lines).strip(),
+        "body": body,
+        "changelist": changelist,
     }
     return header, numstat_lines
 
@@ -406,8 +428,11 @@ def _walk_churn(
             from .history_scope import history_git
 
             out = history_git(
-                repo, "log", ["--shortstat", "--pretty=tformat:", "--no-renames"],
-                rev, tuple(pathspecs),
+                repo,
+                "log",
+                ["--shortstat", "--pretty=tformat:", "--no-renames"],
+                rev,
+                tuple(pathspecs),
             )
         else:
             out = repo.git.log("--shortstat", "--pretty=tformat:", rev)
@@ -489,10 +514,7 @@ def _folded_churn(
 
     if prior.total_commit_count + since_count != commit_count:
         return None
-    if (
-        prior.total_commit_count // _CHURN_REANCHOR_STRIDE
-        != commit_count // _CHURN_REANCHOR_STRIDE
-    ):
+    if prior.total_commit_count // _CHURN_REANCHOR_STRIDE != commit_count // _CHURN_REANCHOR_STRIDE:
         return None
 
     added, deleted = _walk_churn(repo, f"{anchor}..{head_sha}")
@@ -535,12 +557,8 @@ def _lifetime_churn(
     return _walk_churn(repo, rev)
 
 
-# ``Name <email>`` inside a ``Co-authored-by`` trailer value.
-_TRAILER_PERSON_RE = re.compile(r"^\s*(?P<name>[^<]*?)\s*<(?P<email>[^>]*)>\s*$")
-
-
 def repo_people(repo: Any, rev: str = "HEAD", pathspecs: Sequence[str] = ()) -> IdentityResolver:
-    """The shared people resolver over non-merge authors reachable from *rev*.
+    """The shared people resolver over scoped non-merge commits reachable from *rev*.
 
     One ``git log --no-merges`` pass reads each commit's mailmap-applied author
     and its ``Co-authored-by`` trailers (evidence only, see
@@ -552,7 +570,8 @@ def repo_people(repo: Any, rev: str = "HEAD", pathspecs: Sequence[str] = ()) -> 
 
     options = [
         "--no-merges",
-        "--format=%aN%x00%aE%x00%(trailers:key=Co-authored-by,valueonly,separator=%x1f)",
+        "--format=%aN%x00%aE%x00%cN%x00%cE%x00"
+        "%(trailers:key=Co-authored-by,valueonly,separator=%x1f)",
     ]
     if pathspecs:
         from .history_scope import history_git
@@ -562,19 +581,23 @@ def repo_people(repo: Any, rev: str = "HEAD", pathspecs: Sequence[str] = ()) -> 
         out = repo.git.log(*options, rev)
     rows = []
     for line in out.splitlines():
-        name, _, rest = line.partition("\0")
-        email, _, trailers = rest.partition("\0")
-        co_authors = [
-            (m["name"], m["email"])
-            for value in trailers.split("\x1f")
-            if (m := _TRAILER_PERSON_RE.match(value))
-        ]
+        name, email, c_name, c_email, trailers = (line.split("\0") + [""] * 5)[:5]
+        values = [v for v in trailers.split("\x1f") if v]
+        co_authors = [(m["name"], m["email"]) for v in values if (m := TRAILER_PERSON_RE.match(v))]
         rows.append({"author_name": name, "author_email": email, "co_authors": co_authors})
+        # The person a coding agent's commit is credited to (see
+        # :attr:`_CommitRec.credit`) is one of the repo's people, so their
+        # names and emails fold like any author's.
+        body = "\n".join(f"Co-authored-by: {v}" for v in values)
+        credit = accountable_human(name, email, c_name, c_email, body)
+        if credit:
+            rows.append({"author_name": credit[0], "author_email": credit[1]})
     return people_resolver(commit_rows=rows)
 
 
 def count_people(repo: Any, rev: str, pathspecs: Sequence[str] = ()) -> int:
-    """Humans who authored a non-merge commit reachable from *rev*.
+    """Humans who authored a non-merge commit reachable from *rev*, or are
+    credited with one a coding agent authored (:func:`repo_people`).
 
     The shared people resolver folds one person's several names and emails
     into one. Automation is not counted.
@@ -632,6 +655,7 @@ def capture_repo_totals(
     # An unresolvable HEAD (unborn, no repo) leaves every call below on the name,
     # exactly as before; the anchor is simply not stored for such a capture.
     rev = head_sha or "HEAD"
+
     def history(command: str, options: list[str]) -> str:
         if pathspecs:
             from .history_scope import history_git
@@ -643,13 +667,9 @@ def capture_repo_totals(
         prior = None
 
     with contextlib.suppress(Exception):
-        totals.total_commit_count = int(
-            history("rev_list", ["--count", "--no-merges"]).strip()
-        )
+        totals.total_commit_count = int(history("rev_list", ["--count", "--no-merges"]).strip())
     with contextlib.suppress(Exception):
-        totals.total_merge_commit_count = int(
-            history("rev_list", ["--count", "--merges"]).strip()
-        )
+        totals.total_merge_commit_count = int(history("rev_list", ["--count", "--merges"]).strip())
 
     try:
         # A shallow clone lists its cut commits as roots; they found nothing.
@@ -679,11 +699,16 @@ def capture_repo_totals(
 
     with contextlib.suppress(Exception):
         totals.total_contributor_count = (
-            len(people.people()) if people is not None and not pathspecs else count_people(repo, rev, pathspecs)
+            len(people.people())
+            if people is not None and not pathspecs
+            else count_people(repo, rev, pathspecs)
         )
 
     if pathspecs:
-        if totals.total_commit_count is not None and totals.total_commit_count <= _CHURN_COMMIT_CEILING:
+        if (
+            totals.total_commit_count is not None
+            and totals.total_commit_count <= _CHURN_COMMIT_CEILING
+        ):
             totals.total_lines_added, totals.total_lines_deleted = _walk_churn(repo, rev, pathspecs)
     else:
         totals.total_lines_added, totals.total_lines_deleted = _lifetime_churn(
