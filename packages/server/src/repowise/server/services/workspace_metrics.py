@@ -35,12 +35,12 @@ def import_report(
         renderer = report_renderers.get("metrics-html")
     except KeyError as exc:
         raise MetricsRendererUnavailableError(
-            "Install the repowise-workspace-metrics extension in the server environment "
+            "Install the repowise-ai-sdd-ext extension in the server environment "
             "and restart Repowise before importing a report."
         ) from exc
 
     try:
-        if document["generator"]["name"] != "repowise-workspace-metrics":
+        if document["generator"]["name"] != "repowise-ai-sdd-ext":
             raise ValueError("Expected workspace metrics JSON evidence, not HTML or another report")
         aliases = document["aliases"]
         base = Path(repository_path).resolve()
