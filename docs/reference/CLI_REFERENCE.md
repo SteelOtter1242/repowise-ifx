@@ -102,6 +102,10 @@ indexes, editor files, MCP server, hooks.
 
 Workspaces add repo scanning, per-repo indexing, cross-repo analysis (co-changes, contracts, package deps), workspace CLAUDE.md.
 
+**The finish panel** gives the result (a keyless run reads `N pages built from code, not written by a model`), one
+**Next** step (the one `repowise next` opens on: connect your agent, then documentation a model writes, priced first
+by `repowise generate --dry-run`, then `repowise next`) and one **Also** line for `repowise serve`.
+
 **Model, content and scope**
 
 | Flag | What it does | Default |
@@ -431,7 +435,7 @@ repowise serve --port 8080 --ui-port 8081
 
 The UI needs Node >= 20, else API-only. UI sources, in precedence:
 
-1. **Local build** at `packages/web/.next/standalone/...` in a checkout; `npm run build` (if `npm` exists) when `packages/web/`, `packages/ui/src/` or `packages/types/src/` is newer.
+1. **Local build** at `packages/web/.next/standalone/...` in a checkout; `npm run build` (if `npm` exists) when `packages/web/`, `packages/ui/src/` or `packages/types/src/` is newer. Each npm step prints a line, then the time the build took.
 2. **Cached download** at `~/.repowise/web/`, keyed by CLI version in `.version`.
 3. **Fresh download** of `repowise-web.tar.gz` from the matching GitHub release.
 
@@ -643,6 +647,11 @@ repowise next --horizon quarter --all
 | `--format` | `table` or `json` (whole stored view). Hidden alias `--json`. | `table` |
 
 - Same stored actions as the web overview and MCP `get_overview` (`next_actions`).
+- Opens with **Finish setup first** while a step is left, named: the step `init` ends on (connect your agent until
+  one has called the index; then `repowise update --full` for an Index only repo, or `repowise generate --dry-run`
+  for documentation built from code, which shows the pages and the cost before anything runs; once a price was
+  shown, writing them is your call and the step moves on), else the first **Improve what Repowise can see** row.
+  That row is not listed again below.
 - Groups **Now**, **Worth planning**, **Improve what Repowise can see**; rows give impact, facts, done-when, and any command.
 - **Improve what Repowise can see** asks for evidence: a coverage report when none is stored (or a refresh once
   the stored one is from an earlier commit and 14 days older than the latest), and runtime evidence when the index
@@ -781,7 +790,7 @@ repowise risk main..HEAD -x 'tests/' -x '*.spec.ts'
 repowise risk --fail-above-percentile 95 --format github
 ```
 
-**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change. `base...head`: from the merge-base, excluding commits landed on `base`.
+**REVSPEC.** None: uncommitted work, else `HEAD`. `HEAD`: last commit. `base..head`: a branch as one change; once `base` has moved past the fork it is read as `base...head`, with a note on stderr, in every command that takes a REVSPEC. `base...head`: from the merge-base, excluding commits landed on `base`.
 
 | Flag | What it does | Default |
 |------|--------------|---------|
@@ -977,7 +986,7 @@ coverage gradient, function/ownership/churn/change-entropy organizational risk, 
 | `--counts` | `everything` or `code_shape` (drops the git-derived half, which rises as a file is worked on: is the code itself improving?). | `everything` |
 | `--refactoring-targets` | Stored queue: per file, graph-aware plans (Extract Class / Helper / Method, Move Method, Split File) as ordered steps, Break Cycle advisory; MCP and web UI order. Needs `repowise init`; [REFACTORING.md](../layers/REFACTORING.md). | off |
 | `--recompute` | Analyze the working tree in-process (slow on large repos; needed without an index); see notes. | off |
-| `--score <path>` | Score on-disk files pre-update or PR; repeatable. Bytes give structure, the index the rest (history, coverage, test pairing, dependents, clone partners), as the next update would, so an unedited file scores what the index stores; no index: code shape. JSON: `files`, `score_change`, `clone_source`. | |
+| `--score <path>` | Score on-disk files pre-update or PR; repeatable. Bytes give structure, the index the rest (history, coverage, test pairing, dependents, clone partners), as the next update would, so an unedited file scores what the index stores; no index: code shape. JSON: `files`, `score_change`, `clone_source`, `clone_coverage` (files the index's clone state holds and left unread, by code origin, when it scored clones against the index). | |
 | `--against <rev>` | With `--score`: before, after, change, nloc-weighted average at `<rev>`. | |
 | `--generate-code <selector>` | Patch for one `path::symbol` target; the only LLM flag (needs a provider). | |
 | `--plan <id>` | Stored plan as an agent prompt; JSON: recipe (preconditions, steps, postconditions). Reads the index. | |

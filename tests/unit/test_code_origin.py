@@ -78,6 +78,11 @@ _OWN_HEADER = (
         ("third_party/zlib/inflate.c", "vendored"),
         ("src/thirdparty/docopt.py", "vendored"),
         ("external/abseil/str.cc", "vendored"),
+        ("extlibs/headers/stb_image/stb_image.h", "vendored"),
+        ("extlibs/headers/miniaudio/miniaudio.c", "vendored"),
+        ("deps/ExtLibs/glad/include/glad/gl.h", "vendored"),
+        ("src/extlib/parser.cpp", "production"),  # singular: not the convention
+        ("extlibs/pathlib.go", "production"),  # a Go module's own package
         # cloned reference checkouts in a root .repos/ are someone else's code
         (".repos/foo/src/index.ts", "vendored"),
         (".repos/foo/packages/a/src/x.ts", "vendored"),
@@ -105,6 +110,10 @@ _OWN_HEADER = (
         ("sample-app/src/Main.kt", "docs_example"),
         ("sample-apps/demo/App.tsx", "docs_example"),
         ("test-app/src/Main.kt", "docs_example"),
+        ("test_apps/openapi_test_app/main.py", "docs_example"),
+        ("aeron-samples/src/main/java/io/aeron/samples/Ping.java", "docs_example"),
+        ("modules/foo-examples/a.ts", "docs_example"),
+        ("src/examples-api/a.ts", "production"),
         ("playground/a.py", "docs_example"),
         ("src/pkg/playground/a.py", "production"),
         ("scripts/release.py", "tooling"),
@@ -747,7 +756,6 @@ def test_generator_output_on_a_library_shelf_stays_generated() -> None:
         "Game/External/Wrapper.cs",  # other languages keep first-party code there
         "apps/desktop/src/Contrib/hooks/use.ts",
         "Engine/External/notes.md",
-        "extlibs/headers/stb_image/stb_image.h",  # a single project's convention
     ],
 )
 def test_other_shelves_and_languages_stay_production(path: str) -> None:

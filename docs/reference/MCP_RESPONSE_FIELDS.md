@@ -456,6 +456,7 @@ With `changed_files`, the response leads with `directive`:
 |-------|---------|
 | `may_break` | Production files in reverse-import reach: review candidates, not proven breakage |
 | `missing_cochanges` | Co-change partners absent from the change |
+| `unresolved_files` | Changed paths in neither the checkout nor the index, left out of test selection; absent when every path resolves. A path the index knows and the checkout lacks reads as deleted |
 | `tests_to_run` | The `repowise impacted-tests` selection, max 10, in [run order](CLI_REFERENCE.md#repowise-impacted-tests-revspec) |
 | `tests_to_run_basis` | `measured` (coverage decided a file), `inferred` (graph or rule), `none` |
 | `tests_to_run_why` | Per listed file: changed file and evidence |
@@ -787,7 +788,8 @@ Per-file `covered_line_count`, `total_coverable_lines` (targeted adds `covered_l
 | `headline` | What is shown, of how many match, and how many were withheld and of which kind |
 | `tiers` | `high` (0.7+), `medium` (0.4 to 0.7), `low`, 10 per tier by default: path, symbol, kind, confidence, reason, lines, `safe_to_delete`, `last_commit_at`, owner, stable `id`; an empty tier has no `description` |
 | `finding` | With `finding_id`, at any triage status: the listed fields plus `status`, triage `note`, `repository`, `symbol_kind`, `start_line`, `end_line`, `commit_count_90d`, `age_days` (the file's age) and `last_meaningful_change` |
-| `summary` | Totals over all open findings; `filtered_findings`, `filters` (non-default), `scope` |
+| `summary` | Totals over all open findings in production code; `filtered_findings`, `filters` (non-default), `scope` |
+| `summary.outside_production` | Open findings outside production code (docs examples, samples, tests, tooling), counted by `code_origin`, not listed |
 | `summary.withheld_types` | Provisional types; ask with `kind=` to see them, marked unverified |
 | `summary.gated` | Gated-language findings per language; `include_unverified=true` shows them |
 | `summary.call_resolution_basis` | Per language, resolved call edges and guess share; `summary.call_resolution_note` when every language shares one note |
