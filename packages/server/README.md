@@ -38,7 +38,7 @@ editable mode. See [CONTRIBUTING.md](../../.github/CONTRIBUTING.md).
 
 ## Saved workspace metrics reports
 
-The optional `repowise-workspace-metrics` extension (0.4.3+ recommended) renders saved JSON evidence
+The optional `repowise-ai-sdd-ext` extension renders saved JSON evidence
 through its existing `metrics-html` renderer. Install it in the server's Python
 environment and restart the service. No indexing, Git fetch or new collection
 occurs when a report is imported or viewed.

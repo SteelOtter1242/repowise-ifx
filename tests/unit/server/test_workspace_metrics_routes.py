@@ -34,7 +34,7 @@ def renderer(monkeypatch):
 
 def _evidence(repo):
     return {
-        "generator": {"name": "repowise-workspace-metrics", "version": "0.4.2"},
+        "generator": {"name": "repowise-ai-sdd-ext", "version": "0.4.1"},
         "generated_at": "2026-11-16T02:00:00+00:00",
         "aliases": [{"alias": "pilot", "path": repo["local_path"], "head": "a" * 40}],
         "ownership": {"identity_label_modes": ["mapped_display_names"]},
@@ -70,6 +70,9 @@ async def test_import_rejects_unrelated_aliases_and_invalid_evidence(
     invalid = copy.deepcopy(_evidence(repo))
     invalid["invalid"] = True
     assert (await metrics_client.post(url, json=invalid)).status_code == 400
+    wrong_generator = copy.deepcopy(_evidence(repo))
+    wrong_generator["generator"]["name"] = "unrelated"
+    assert (await metrics_client.post(url, json=wrong_generator)).status_code == 400
     assert (await metrics_client.post(url, json={"generator": "malformed"})).status_code == 400
     assert (await metrics_client.get(url)).json() == {"reports": []}
 
