@@ -124,6 +124,7 @@
       "highlightsTitle": "亮点",
       "open": "打开",
       "inEachRepo": "打开一个仓库即可查看",
+      "upgradeToGet": "运行 <code>{command}</code> 获取此版本。",
       "everything": "本次发布的全部改动",
       "sectionCount": "{count, plural, other {# 项改动}}",
       "earlier": "更早的版本",
@@ -583,11 +584,11 @@
       "indexed": "索引于 {date}",
       "notIndexed": "尚未索引",
       "snapshots": "{count} 个快照",
-      "performanceNoticeLead": "新功能：性能标签页中的实测开销。",
+      "performanceNoticeLead": "新功能：每个实测函数都会给出下一步。",
       "coChangeNoticeTitle": "本次发布中分数也有所变化。",
       "coChangeNoticeMore": "有哪些变化",
       "coChangeNoticeLess": "收起",
-      "coChangeNoticeBody": "部分分数和问题有所变化。数据文件夹中供产品按路径读取的代码（如参考解答、生成器和样例输入）现在有自己的来源类型 data，和测试代码、第三方代码一样不进入队列、区域地图和死代码分析。带表达式函数体的具名箭头函数作为独立单元度量，其分支不再计入外层函数。以某个文件命名的测试即使只导入了测试框架，也会与该文件配对，因此更多文件被视为已测试。性能分析会读取你存储的运行时证据：实测运行会确认其覆盖到的问题，保留因名称或角色而被搁置的问题并允许其进入优先修复，而领先工作负载实测到却没有静态问题的函数会成为独立的工作项。没有修复策略的问题列为观察项，不再计入任何队列。含有数据文件夹、表达式体箭头函数或已存储运行时证据的仓库，分数可能升高或降低；其他仓库分数不变。",
+      "coChangeNoticeBody": "部分分数和问题有所变化。源代码内的 build 文件夹属于随产品发布的代码，其中的文件会参与评分。超出重复代码预算的大型仓库仍会在生产代码中找到重复代码，因此可能出现重复代码问题并拉低分数。基准测试运行不再确认、纳入或排序性能问题；入口点、负载测试和生产运行会，实测函数会把它的实测行、下一步和验证命令带入优先修复。优先修复只在提取方法是有意义的第一步时才显示该步骤。源代码中有 build 文件夹、超出重复代码预算或存有基准测试运行的仓库，分数可能升高或降低；其他仓库分数不变。",
       "tabs": {
         "performance": "性能",
         "findings": "发现",
@@ -876,7 +877,7 @@
         "colSoleOwner": "独有",
         "colSoleOwnerHint": "没有其他人改动过的拥有文件",
         "colDeadLines": "死代码行",
-        "colDeadLinesHint": "仍归属于此人的不可达代码行",
+        "colDeadLinesHint": "此人名下未处理的死代码发现中的行数，仅计生产代码",
         "colLastTouched": "最近改动",
         "kindPerson": "人员",
         "kindBot": "机器人",
@@ -1055,7 +1056,7 @@
         "stripTitle": {
           "security": "安全",
           "performance": "性能",
-          "health": "健康度",
+          "health": "优先重构",
           "tests": "测试",
           "dead_code": "死代码",
           "docs": "文档",
@@ -1066,13 +1067,13 @@
         "stripUnit": {
           "security": "有效密钥",
           "performance": "值得立即修复",
-          "health": "优先重构",
+          "health": "项优先处理",
           "tests": "行覆盖率",
           "dead_code": "可安全删除",
           "docs": "失效引用",
           "decisions": "待审阅",
           "hygiene": "项",
-          "ownership": "单人负责区域"
+          "ownership": "个组件只有一人负责"
         },
         "measured": "实测",
         "startHere": "从这里开始",
@@ -1128,10 +1129,14 @@
         "openReport": "打开报告",
         "countOf": "{n} / {total}",
         "wordingByModel": "措辞由你的模型撰写，{date}",
-        "wordingTemplate": "模板措辞",
-        "rewrite": "重写",
-        "rewriteWithModel": "用你的模型重写",
-        "approxCost": "约 {cost}"
+        "wordingTemplate": "措辞直接从索引生成",
+        "rewrite": "重新撰写",
+        "rewriteWithModel": "用你的模型撰写",
+        "approxCost": "约 {cost}",
+        "costUnder": "不到 {cost}",
+        "healthTile": "健康度",
+        "showingOf": "显示 {shown} / {total} 项",
+        "generatedOn": "生成于 {date}"
       },
       "markFailed": "无法保存标记"
     }
@@ -2319,7 +2324,7 @@
   },
   "overview": {
     "ask": {
-      "placeholder": "增量流水线如何决定重新索引哪些内容？",
+      "placeholder": "问问某段代码如何工作、在哪里，或改动会影响什么",
       "suggestion1": "认证是怎么工作的？",
       "suggestion2": "重试逻辑在哪里？",
       "suggestion3": "这个模块为什么这样组织？",
@@ -2332,7 +2337,8 @@
     },
     "identity": {
       "lines": "{lines} 行",
-      "synced": "{when}同步"
+      "synced": "{when}同步",
+      "localOnly": "仅本地"
     },
     "ago": {
       "now": "刚刚",
@@ -2354,20 +2360,9 @@
       "exploreMore": "更多："
     },
     "changeLine": {
-      "since": "较上次索引（{when}）",
       "files": "个文件",
       "codeHealth": "代码健康",
       "hotspotHealth": "热点健康"
-    },
-    "healthLede": {
-      "label": "代码健康",
-      "unit": "/ 10",
-      "reportLink": "查看完整健康报告",
-      "empty": "首次索引完成后即可看到健康分，涵盖每个文件的复杂度、重复度、覆盖率、变更频率和所有权。",
-      "hint": "所有已评分文件的平均代码健康分，范围 1 到 10。",
-      "hintHotspots": "所有已评分文件的平均代码健康分，范围 1 到 10。热点是 git 历史中改动和修复最多的 {hotspots} 个文件（共 {files} 个文件）。",
-      "hotspotsHealthy": "热点平均 <score></score> 分，和其余代码一样健康。",
-      "hotspotsPayoff": "热点平均 <score></score> 分，修复这里收益最大。"
     },
     "reads": {
       "docsLabel": "文档",
@@ -2375,7 +2370,8 @@
       "docsSplit": "{prose, number} 页由模型撰写，{withoutProse, number} 页直接从索引生成",
       "docsModules": "覆盖 {modules, number} 个模块",
       "docsProseBar": "由模型撰写的页面",
-      "docsIndexBar": "仅从索引生成的页面"
+      "docsIndexBar": "仅从索引生成的页面",
+      "docsIndexOnly": "全部直接从索引生成，尚无模型撰写的页面"
     },
     "cards": {
       "health": "代码健康地图",
@@ -2387,15 +2383,15 @@
       "healthScored": "个文件已评分",
       "healthHotspots": "个热点，共 {files, number} 个文件",
       "ownershipEmpty": "每个文件谁最熟悉，又有哪些代码依赖它",
-      "ownershipSole": "个文件只有一位作者，没有第二个人熟悉",
+      "ownershipSole": "个文件只有一位作者（共 {total, number} 个文件）",
       "architectureModules": "个模块，{entryPoints, number} 个入口点",
       "decisionsEmpty": "还没有记录任何决策",
-      "decisionsRecorded": "条已记录，其中 {accepted, number} 条生效中，{candidates, number} 条为背景记录",
       "refactoringEmpty": "还没有重构分析",
       "refactoringOpen": "条待处理的重构机会，每个文件一条",
-      "testsCoverage": "最新报告中的行覆盖率",
+      "testsCoverage": "行覆盖率，来自最新报告",
       "testsUnknown": "覆盖率，以及覆盖每个文件的测试",
-      "testsNone": "还没有覆盖率报告。运行带覆盖率的测试，然后添加报告："
+      "testsNone": "还没有覆盖率报告。运行带覆盖率的测试，然后添加报告：",
+      "decisionsInForce": "条生效中，{toReview, number} 条待审阅"
     },
     "explore": {
       "labels": {
@@ -2449,16 +2445,16 @@
         "low": "低"
       },
       "healthUnit": "个未解决问题",
-      "securityUnit": "处位于发布代码中",
+      "securityUnit": "处发现位于发布代码中",
       "securityElsewhere": "另有 {count, number} 处位于测试和文档中",
       "refactoringUnit": "条待处理的重构机会",
-      "decisionsUnit": "条与代码不一致",
+      "decisionsUnit": "条待审阅",
       "ownershipUnit": "个单一作者文件",
       "ownershipDetail": "只有一位作者，没有第二个人熟悉"
     },
     "next": {
       "title": "下一步",
-      "titleCount": "下一步 · {count, number}{setup, plural, =0 {} other { · # 个设置步骤}}",
+      "titleCount": "下一步：完整列表 · {count, number}{setup, plural, =0 {} other { · # 个设置步骤}}",
       "timeFrame": "时间范围",
       "week": "本周",
       "weekHint": "最近 7 天的提交带来了哪些变化",
@@ -2495,7 +2491,58 @@
       "worthCheck": "建议核实",
       "inferred": "（推断）",
       "openRow": "打开：{title}",
-      "moreFor": "{title} 的更多操作"
+      "moreFor": "{title} 的更多操作",
+      "empty": "本周没有需要处理的事项。"
+    },
+    "nextStep": {
+      "next": "下一步",
+      "stepOf": "第 {step} 步，共 {total} 步",
+      "agentTitle": "连接你的代理",
+      "agentBody": "你的编码代理通过 MCP 读取此索引：在修改之前就知道谁调用了某个函数、改动有什么风险、哪些决策约束着某个文件。",
+      "agentAction": "连接代理",
+      "agentThen": "然后：开启同步",
+      "agentWaitingTitle": "向你的代理询问这个仓库",
+      "agentWaitingBody": "你的代理已连接，但尚未调用此索引。重启它以加载 repowise 工具，然后向它询问这个仓库。",
+      "agentWaitingAction": "代理设置",
+      "syncTitle": "让此索引保持最新",
+      "syncBody": "安装同步钩子，让索引、这些数字和最近 7 天的变化在每次提交后更新。",
+      "syncAction": "开启同步"
+    },
+    "snapshot": {
+      "label": "代码库现状",
+      "health": "代码健康度",
+      "healthUnit": "/ 10",
+      "healthEmpty": "首次健康分析完成后显示评分。",
+      "proofLift": "预测缺陷：基线 {pct}% 的 {lift} 倍",
+      "proofHits": "得分最低的 {k, number} 个文件中有 {hits, number} 个后来需要修复缺陷",
+      "healthReport": "完整健康报告",
+      "openReport": "打开报告",
+      "hotspots": "热点",
+      "hotspotsCaption": "改动和修复最多的 {count, number} 个文件的平均分",
+      "security": "安全",
+      "securityCaption": "{high, plural, =0 {位于你的代码中（不含测试）· 无高危} other {位于你的代码中（不含测试）· # 个高危}}",
+      "tests": "测试",
+      "testsCaption": "的代码行被覆盖",
+      "testsNone": "尚无覆盖率报告",
+      "ownership": "归属",
+      "ownershipCaption": "（共 {total, number} 个文件）只有一位作者",
+      "docs": "文档",
+      "docsCaption": "页",
+      "docsIndexOnly": "页，全部由索引生成",
+      "docsProse": "页，其中 {prose, number} 页有模型撰写的内容",
+      "addCoverage": "添加一份",
+      "writeRest": "撰写其余页面",
+      "writeDocs": "用模型撰写"
+    },
+    "week": {
+      "label": "最近 7 天",
+      "health": "健康度 {score}（{delta}）",
+      "healthSteady": "健康度 {score}（无变化）",
+      "hotspots": "热点 {score}（{delta}）",
+      "hotspotsSteady": "热点 {score}（无变化）",
+      "firstWeek": "第一周：从下周开始显示变化。",
+      "findings": "{better, number} 个发现已解决，新增 {worse, number} 个",
+      "nothing": "本周没有变化。"
     }
   },
   "risk": {
