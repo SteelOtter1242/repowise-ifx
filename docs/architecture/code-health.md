@@ -268,7 +268,10 @@ Notes:
   the judged CCN, plus the raw CCN when they differ.
 - **`error_handling`** (advisory maintainability) flags empty or comment-only `catch` /
   `except: pass`, Python `except:` / `except Exception:`, Rust `.unwrap()` / `.expect()` /
-  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. A
+  panic macros, and Go's empty `if err != nil {}` or blank-identifier error discard. An
+  empty handler whose comment gives a reason (three words or more, not a pragma or to-do)
+  is not reported; an `except Exception` that supplies a fallback or states its reason is
+  listed with that label and deducts nothing, so it never leads Fix first. A
   whole-tree walker pass (module code included) reuses the catch kinds of the seven
   catch-shaped languages plus Rust and Go recognizers; unsupported or unparsable is "no
   signal". One LOW finding per occurrence (0.15 after the 0.5 floor); its 0.5-cap
@@ -476,7 +479,7 @@ decided with the performance queue's in `analysis/health/queue/`:
 
 | Reason | What it leaves out |
 |---|---|
-| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below) |
+| `test`, `tooling`, `generated`, `vendored`, `docs_example` | Path roles (notes below); `test` also covers a Rust `#[test]` or `#[cfg(test)]` function in a production file (`test_code` on its findings) |
 | `unknown`, `expected`, `no_strategy`, `no_plan` | Performance causes: no classified context, expected repetition, no strategy, no safe plan ([PERFORMANCE.md](../layers/PERFORMANCE.md)) |
 | `below_min_worth` | Under `MIN_WORTH` (0.5) recovered, or no steps |
 | `unmeasured_cost`, `cold_role`, `background_unproven`, `unconfirmed_cost` | Dropped by the default queue, or not confirmed by `perf_confident_verdict` (registry or cold-path growth only, or no role and no reaching entry point) |
@@ -506,6 +509,9 @@ decided with the performance queue's in `analysis/health/queue/`:
 - Test helpers named for a module's tests (`bot.test-harness.ts`, `card-test-helpers.ts`,
   `test-support.mjs`) are test support and `*.bundle.js` is generated; worst-file lists
   say how many they left out and why.
+- Vendored and generated also follow the root `.gitattributes`: a path marked
+  `linguist-vendored` or `linguist-generated` counts as vendored or generated, and one
+  unmarked there (`-linguist-vendored`, `linguist-vendored=false`) is never called so.
 - Dormant: the body opens with `if not FLAG: return ...` or is one `if FLAG:` block, and
   `FLAG` is a module-level `False`, `0` or `None` (`const FLAG = false` in TS/JS) the file
   never reassigns. Only the file is read: an imported flag, or one flipped by `setattr` or
