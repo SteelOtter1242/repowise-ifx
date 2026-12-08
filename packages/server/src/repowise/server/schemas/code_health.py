@@ -70,6 +70,8 @@ class ChurnComplexityResponse(BaseModel):
     points: list[ChurnComplexityPoint] = []
     #: Points before the request's limit, so a slice is not read as the whole.
     total: int = 0
+    #: Latest indexed commit to a scored file, if available.
+    latest_change_at: str | None = None
 
 
 class FileTrendPointResponse(BaseModel):

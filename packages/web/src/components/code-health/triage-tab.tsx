@@ -86,7 +86,9 @@ function useChurnExtras(repoId: string, wanted: boolean) {
         : undefined,
     [data],
   );
-  return { extras, loading: wanted && isLoading && !data };
+  const quietSince =
+    wanted && data && data.total === 0 ? (data.latest_change_at ?? null) : undefined;
+  return { extras, loading: wanted && isLoading && !data, quietSince };
 }
 
 export function TriageTab({
@@ -196,7 +198,17 @@ export function TriageTab({
       highlightPaths={highlightPaths}
       hotspotsSlot={hotspotsSlot}
       trendSlot={trendSlot}
-      leadSlot={<FixFirstSection repoId={id} />}
+      leadSlot={
+        <>
+          <FixFirstSection repoId={id} />
+          {churn.quietSince !== undefined && (
+            <p role="status" className="text-sm text-[var(--color-text-secondary)]">
+              No recent churn data for scored files
+              {churn.quietSince ? ` · latest indexed change ${churn.quietSince.slice(0, 10)}` : ""}
+            </p>
+          )}
+        </>
+      }
       area={area}
       onAreaChange={setArea}
       fileExtras={churn.extras}
