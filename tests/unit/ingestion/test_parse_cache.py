@@ -147,6 +147,22 @@ def test_fingerprint_mismatch_invalidates(repo, tmp_path):
     assert cache.misses == 1
 
 
+def test_tcl_grammar_binary_changes_the_fingerprint(tmp_path, monkeypatch):
+    from repowise_tree_sitter_tcl import _binding
+
+    grammar = tmp_path / "grammar.so"
+    grammar.write_bytes(b"first grammar")
+    monkeypatch.setattr(_binding, "__file__", str(grammar))
+    parser_fingerprint.cache_clear()
+    try:
+        first = parser_fingerprint()
+        grammar.write_bytes(b"second grammar")
+        parser_fingerprint.cache_clear()
+        assert parser_fingerprint() != first
+    finally:
+        parser_fingerprint.cache_clear()
+
+
 def test_dataclass_schema_change_invalidates_cache(repo, monkeypatch):
     """A ParsedFile (or nested dataclass) field change must self-invalidate.
 

@@ -201,6 +201,8 @@ def _load_language(tag: str, attempts: int = 1) -> Language | None:
                 reason=str(exc),
                 fix=f"repowise grammars fetch <dir>, then set {GRAMMAR_DIR_ENV}",
             )
+        elif tag == "tcl":
+            log.warning("Tcl beta grammar unavailable", reason=str(exc))
         else:
             log.debug("tree-sitter language unavailable", language=tag, reason=str(exc))
         return None

@@ -5,7 +5,7 @@ re-parses the whole repo when one file changed, and large-repo inits pay
 minutes of tree-sitter time. A ParsedFile is a pure function of the file
 *bytes* and the parser itself, so it caches safely keyed by
 ``(relative path, content hash)`` under a parser fingerprint (the compiled
-``.scm`` query sources + ``PARSER_SCHEMA_VERSION``) that invalidates the whole
+``.scm`` query sources, Tcl beta grammar and ``PARSER_SCHEMA_VERSION``) that invalidates the whole
 cache when extraction rules change. The fingerprint excludes the package
 version on purpose so unrelated releases keep the cache warm.
 
@@ -83,7 +83,7 @@ def parser_fingerprint() -> str:
     Hashes every ``.scm`` query source (extraction rules), the field shape of
     every cached dataclass in :mod:`.models` (so a ``ParsedFile`` schema change
     self-invalidates), plus ``PARSER_SCHEMA_VERSION`` (Python-side extraction
-    logic). Deliberately *not* the package ``__version__``: an unrelated release
+    logic), and the installed Tcl beta grammar binary. Deliberately *not* the package ``__version__``: an unrelated release
     must not churn a user's whole parse cache. The schema version is bumped only
     when parser / extractor *behaviour* changes (same fields, different values),
     so a mismatch still invalidates the cache when correctness demands it. See
@@ -91,6 +91,10 @@ def parser_fingerprint() -> str:
     """
     h = hashlib.sha256()
     h.update(f"cache-version:{_CACHE_VERSION}".encode())
+    from repowise_tree_sitter_tcl import _binding
+
+    h.update(b"repowise-tcl-beta:")
+    h.update(Path(_binding.__file__).read_bytes())
     try:
         from repowise.core.upgrade.version import PARSER_SCHEMA_VERSION
 

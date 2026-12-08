@@ -188,7 +188,7 @@ def _refresh_git_history_coverage(
 
 
 def _working_tree_file_count(repo_path: Path) -> int:
-    """Documentable files in the checkout, without reading them.
+    """Documentable files in the configured analysis scope, without reading them.
 
     The count exists to catch an index that resolves almost none of the
     checkout (#1748's repro was 9 against 2,251), so only its order of
@@ -198,6 +198,9 @@ def _working_tree_file_count(repo_path: Path) -> int:
     size checks, which is tens of seconds on a large checkout, so it answers
     only when git cannot list the directory.
     """
+    from repowise.core.repo_config import analysis_paths, load_repo_config
+
+    roots = analysis_paths(load_repo_config(repo_path))
     try:
         from repowise.core.analysis.git_cli import _git
         from repowise.core.ingestion import is_candidate_source_path
@@ -209,7 +212,12 @@ def _working_tree_file_count(repo_path: Path) -> int:
         )
         paths = [p for p in listing.split("\0") if p]
         if paths:
-            return sum(1 for p in paths if is_candidate_source_path(p))
+            return sum(
+                1
+                for p in paths
+                if (not roots or any(p == root or p.startswith(root + "/") for root in roots))
+                and is_candidate_source_path(p)
+            )
     except (OSError, subprocess.SubprocessError):
         pass
 
@@ -336,6 +344,7 @@ def _mapping_report(repo_path: Path) -> dict[str, Any]:
         try:
             report["working_tree_files"] = _working_tree_file_count(repo_path)
         except Exception as exc:
+            report["mapping_valid"] = False
             report["reason"] = f"working tree could not be walked: {type(exc).__name__}"
             return report
 

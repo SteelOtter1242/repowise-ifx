@@ -40,6 +40,24 @@ def test_loading_one_grammar_does_not_load_the_language_pack(
     assert "cobol" not in grammars._GRAMMAR_FAILURES
 
 
+def test_missing_tcl_beta_does_not_fall_back_to_the_language_pack(
+    fresh_registry: None, offline_pack: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import builtins
+
+    original_import = builtins.__import__
+
+    def missing_beta(name: str, *args: object, **kwargs: object) -> object:
+        if name == "repowise_tree_sitter_tcl":
+            raise ModuleNotFoundError("missing Tcl beta")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_beta)
+    assert grammars._get_language("tcl") is None
+    assert grammars._GRAMMAR_FAILURES["tcl"] == "missing Tcl beta"
+    assert offline_pack == []
+
+
 def test_an_unloadable_runtime_grammar_is_reported_with_its_reason(
     fresh_registry: None, offline_pack: list[str]
 ) -> None:
@@ -150,12 +168,11 @@ def test_fetch_requests_every_runtime_grammar_into_the_given_dir(
     result = grammars.fetch_runtime_grammars(str(tmp_path))
 
     assert [c.cache_dir for c in configured] == [str(tmp_path)]
-    assert sorted(requested) == ["apex", "cobol", "perl", "tcl"]
+    assert sorted(requested) == ["apex", "cobol", "perl"]
     assert sorted(result) == [
         ("apex", False, ""),
         ("cobol", True, ""),
         ("perl", False, ""),
-        ("tcl", False, ""),
     ]
 
 
@@ -179,7 +196,6 @@ def test_fetch_reports_a_grammar_that_fails_to_load_even_when_its_file_is_cached
         ("apex", False, "RuntimeError"),
         ("cobol", False, "bad ELF header"),
         ("perl", False, "RuntimeError"),
-        ("tcl", False, "RuntimeError"),
     ]
 
 
@@ -321,7 +337,7 @@ def test_the_fetch_command_retries_a_transient_failure(
     calls, script = flaky_pack
     script.append(_download_error("Download error: http status: 503"))
     monkeypatch.setattr(pack, "configure", lambda config: None)
-    monkeypatch.setattr(pack, "downloaded_languages", lambda: ["apex", "cobol", "perl", "tcl"])
+    monkeypatch.setattr(pack, "downloaded_languages", lambda: ["apex", "cobol", "perl"])
 
     result = grammars.fetch_runtime_grammars(str(tmp_path))
 
@@ -329,9 +345,8 @@ def test_the_fetch_command_retries_a_transient_failure(
         ("apex", True, ""),
         ("cobol", True, ""),
         ("perl", True, ""),
-        ("tcl", True, ""),
     ]
-    assert len(calls) == 5
+    assert len(calls) == 4
 
 
 def test_an_update_names_a_failed_grammar_and_records_it_as_degraded(

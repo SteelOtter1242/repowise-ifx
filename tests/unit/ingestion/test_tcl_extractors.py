@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
+from multiprocessing import get_context
 
 import pytest
 
@@ -32,6 +34,23 @@ def parser() -> ASTParser:
 
 def test_extension_routes_to_tcl() -> None:
     assert EXTENSION_TO_LANGUAGE[".tcl"] == "tcl"
+
+
+def test_beta_grammar_is_used_by_spawned_parser_worker() -> None:
+    from repowise.core.pipeline.phases.ingestion import _parse_one
+
+    source = (
+        b"proc demo {v} {\n"
+        b"  if {\n    ($v > 0 &&\n      \n     $v < 10)\n"
+        b"      \n    || $v == 20\n  } then { helper }\n"
+        b"}\n"
+    )
+    with ProcessPoolExecutor(max_workers=1, mp_context=get_context("spawn")) as pool:
+        result = pool.submit(_parse_one, (_file(), source)).result(timeout=30)
+    assert not isinstance(result, tuple)
+    assert result.parse_errors == []
+    assert [(symbol.name, symbol.kind) for symbol in result.symbols] == [("demo", "function")]
+    assert [call.target_name for call in result.calls] == ["helper"]
 
 
 class TestTclSymbols:

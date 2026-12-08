@@ -55,6 +55,8 @@ dependencies = [
     # No standalone Python wheel exists for COBOL. This pack supplies the
     # maintained ABI-14 grammar and caches it on first use.
     "tree-sitter-language-pack>=1.14,<2",
+    # IFX beta Tcl grammar, supplied from the local tree-sitter-tcl beta.
+    "repowise-tree-sitter-tcl>=0.1.0,<0.2",
     "tree-sitter-luau>=1.2,<2",
     "tree-sitter-bash>=0.23,<1",
     "tree-sitter-gdscript>=6.1,<7",
