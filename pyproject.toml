@@ -186,7 +186,7 @@ members = [
 ]
 
 [tool.uv.sources]
-repowise-tree-sitter-tcl = { git = "https://github.com/SteelOtter1242/tree-sitter-tcl.git", rev = "a252b746b3e3e2d21309dcd6e9bc87ade332bfb9" }
+repowise-tree-sitter-tcl = { git = "https://github.com/SteelOtter1242/tree-sitter-tcl.git", rev = "27e2ed36e2313b48b9bfdf1e83dc01a41bb8d1ae" }
 
 [dependency-groups]
 dev = [

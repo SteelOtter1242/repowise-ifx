@@ -58,7 +58,7 @@
 ; Calls — every command invocation's literal name.
 ; ---------------------------------------------------------------------------
 (command
-  name: (simple_word) @call.target
+  name: [(simple_word) (braced_word_simple)] @call.target
 ) @call.site
 
 (command

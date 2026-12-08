@@ -44,12 +44,20 @@ class TestBranches:
     def test_ternary(self) -> None:
         assert _ccn("set x [expr {$a ? 1 : 2}]") == 2
 
+    def test_unbraced_expression_complexity(self) -> None:
+        assert _ccn("set x [expr $a && $b]") == 2
+        assert _ccn("set x [expr $a ? 1 : 2]") == 2
+
+    def test_parenthesized_conditions_and_then_keyword(self) -> None:
+        assert _ccn("if ($a&&$b) then { x } elseif ($a) then { y }") == 4
+
 
 class TestLoops:
     @pytest.mark.parametrize(
         "body",
         [
             "foreach i $a { x }",
+            "foreach i $a j $b { x }",
             "while {$a} { incr a -1 }",
             "for {set i 0} {$i < 3} {incr i} { x }",
             "foreach_in_collection c [get_cells *] { x }",

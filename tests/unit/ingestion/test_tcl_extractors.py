@@ -107,6 +107,135 @@ class TestTclImports:
 
 
 class TestTclCalls:
+    @pytest.mark.parametrize(
+        ("source", "expected_calls"),
+        [
+            (
+                b"proc f {a b} { set n [expr $a - $b]; helper $n }\n",
+                {"helper"},
+            ),
+            (
+                b"proc f {x y} { set v $items($x:$y); helper $v }\n",
+                {"helper"},
+            ),
+            (
+                b"proc f {v} { if {[regexp -nocase {abc} $v]} { helper } }\n",
+                {"helper"},
+            ),
+            (
+                b"proc f {v} { if {$v} { helper } { other } }\n",
+                {"helper", "other"},
+            ),
+            (
+                b"proc f {x y} { set a() 1; set a(:$x) 2; set a($y:) 3; "
+                b"set v $a([format %s $x]:$y); helper $v }\n",
+                {"helper"},
+            ),
+            (
+                b"proc f {opts v} { regexp {*}$opts -- {abc} $v match sub; helper }\n",
+                {"helper"},
+            ),
+            (
+                b"proc f {v b} { if {$v} { helper } elseif {$b} { other } "
+                b"{ final }; followup }\n",
+                {"helper", "other", "final", "followup"},
+            ),
+            (
+                b"proc f {} { helper !enabled foo!bar !; followup }\n",
+                {"helper", "followup"},
+            ),
+            (
+                b'proc f {} { set n [helper prefix $a(i)+-+-" trailing]; followup }\n',
+                {"helper", "followup"},
+            ),
+            (
+                b"proc f {} { if ![helper] { followup } }\n",
+                {"helper", "followup"},
+            ),
+            (
+                b"proc f {key} { set ns::value 1; set ::ns::items($key) 2; helper }\n",
+                {"helper"},
+            ),
+            (
+                b"proc f {key name} { set ::.state::items($key) 2; set $name 3; helper }\n",
+                {"helper"},
+            ),
+            (
+                b'proc f {prefix} { set "quoted name" 1; set [helper] 2; '
+                b"set /path/name 3; set $prefix.suffix 4; followup }\n",
+                {"helper", "followup"},
+            ),
+        ],
+        ids=[
+            "unbraced-expr",
+            "array-index-colon",
+            "regexp-option",
+            "implicit-else",
+            "array-index-boundaries",
+            "regexp-expansion-and-boundary",
+            "elseif-implicit-else-and-boundary",
+            "literal-exclamation-marks",
+            "literal-quote-in-unquoted-word",
+            "unbraced-unary-condition",
+            "namespace-qualified-set",
+            "dynamic-and-punctuated-set",
+            "general-set-word",
+        ],
+    )
+    def test_valid_tcl_does_not_hide_calls(
+        self, parser: ASTParser, source: bytes, expected_calls: set[str]
+    ) -> None:
+        result = parser.parse_file(_file(), source)
+        assert result.parse_errors == []
+        assert {call.target_name for call in result.calls} == expected_calls
+        assert all(call.caller_symbol_id == "scripts/flow.tcl::f" for call in result.calls)
+
+    @pytest.mark.parametrize("expression", [b"$a + 3*5", b"(($a + $b) * 2.5)"])
+    def test_unbraced_expression_keeps_following_procedures(
+        self, parser: ASTParser, expression: bytes
+    ) -> None:
+        source = (
+            b"proc f {a b} { set n [expr " + expression + b"]; helper $n }\n"
+            b"proc g {} { other }\n"
+        )
+        result = parser.parse_file(_file(), source)
+        assert result.parse_errors == []
+        assert [symbol.name for symbol in result.symbols] == ["f", "g"]
+        assert {(call.target_name, call.caller_symbol_id) for call in result.calls} == {
+            ("helper", "scripts/flow.tcl::f"),
+            ("other", "scripts/flow.tcl::g"),
+        }
+
+    def test_literal_closing_bracket_in_quote_keeps_following_procedures(
+        self, parser: ASTParser
+    ) -> None:
+        source = (
+            b'puts "if \\{ \\[some text] \\} \\{"\n'
+            b'helper "# notice!!! #"\n'
+            b"proc g {} { other }\n"
+        )
+        result = parser.parse_file(_file(), source)
+        assert result.parse_errors == []
+        assert [symbol.name for symbol in result.symbols] == ["g"]
+        assert ("other", "scripts/flow.tcl::g") in {
+            (call.target_name, call.caller_symbol_id) for call in result.calls
+        }
+
+    def test_braced_variable_followed_by_parentheses_is_not_an_array_index(
+        self, parser: ASTParser
+    ) -> None:
+        source = (
+            b'proc f {name text} { if {[regexp "${name}($|\\\\ )" $text]} { helper } }\n'
+            b"proc g {} { other }\n"
+        )
+        result = parser.parse_file(_file(), source)
+        assert result.parse_errors == []
+        assert [symbol.name for symbol in result.symbols] == ["f", "g"]
+        assert {(call.target_name, call.caller_symbol_id) for call in result.calls} == {
+            ("helper", "scripts/flow.tcl::f"),
+            ("other", "scripts/flow.tcl::g"),
+        }
+
     def test_semicolon_separates_commands_and_preserves_their_caller(self, parser: ASTParser) -> None:
         src = b"proc f {} { helper; other; }\n"
         result = parser.parse_file(_file(), src)
@@ -146,6 +275,23 @@ class TestTclCalls:
         )
         result = parser.parse_file(_file(), src)
         assert {c.target_name for c in result.calls} == {"run_fast", "run_slow"}
+
+    def test_literal_quote_switch_pattern_keeps_arm_calls(self, parser: ASTParser) -> None:
+        source = b'proc f {x} { switch $x { {"} { helper } default { other } } }\n'
+        result = parser.parse_file(_file(), source)
+        assert result.parse_errors == []
+        assert [symbol.name for symbol in result.symbols] == ["f"]
+        assert {(call.target_name, call.caller_symbol_id) for call in result.calls} == {
+            ("helper", "scripts/flow.tcl::f"),
+            ("other", "scripts/flow.tcl::f"),
+        }
+
+    def test_braced_command_name_is_one_literal_word(self, parser: ASTParser) -> None:
+        source = b"proc f {} { {helper}; {::ns::other}; {helper arg}; {puts} hi }\n"
+        result = parser.parse_file(_file(), source)
+        assert result.parse_errors == []
+        assert {call.target_name for call in result.calls} == {"helper", "other", "helper arg"}
+        assert all(call.caller_symbol_id == "scripts/flow.tcl::f" for call in result.calls)
 
     def test_separate_word_switch_arms_are_calls(self, parser: ASTParser) -> None:
         src = b"proc f {m} {\n  switch $m fast {run_fast} default {run_slow}\n}\n"
@@ -189,6 +335,60 @@ class TestTclCalls:
         )
         result = parser.parse_file(_file(), src)
         assert [i.module_path for i in result.imports] == ["lib/x.tcl"]
+
+    @pytest.mark.parametrize(
+        ("snippet", "expected_calls"),
+        [
+            (
+                "if {$x} { ; # leading block comment\n  helper\n}",
+                {"helper"},
+            ),
+            (
+                "set out [setup; compute $x]\n"
+                "set cont [step alpha\\\n  ]\n"
+                "set empty []\n"
+                "helper $out $cont $empty",
+                {"setup", "compute", "step", "helper"},
+            ),
+            (
+                "set n [expr {max($x, 1) + int(rand())}]\nset m [expr max($x,2)]\nhelper $n $m",
+                {"helper"},
+            ),
+            (
+                "set p $x:sub\nset ${x}(k) 1\nregexp (a|b) $p\nhelper ($p) ${x}(k)",
+                {"helper"},
+            ),
+            (
+                "if ([check $x]) then { helper } elseif ($x>0) then { other }",
+                {"check", "helper", "other"},
+            ),
+            (
+                "set 0 zero\nset (anon) $0\ncatch {risky} msg opts\n"
+                "foreach k {a b} v {1 2} { step $k $v $(anon) }\n"
+                "try { work } trap {MY ERR} {m o} { recover } on ok {} { finish } finally { cleanup }",
+                {"risky", "step", "work", "recover", "finish", "cleanup"},
+            ),
+        ],
+    )
+    def test_public_grammar_additions_parse_cleanly_and_keep_calls(
+        self, parser: ASTParser, snippet: str, expected_calls: set[str]
+    ) -> None:
+        source = f"proc f {{x}} {{\n{snippet}\n}}\nproc g {{}} {{ sentinel }}\n".encode()
+        result = parser.parse_file(_file(), source)
+        assert result.parse_errors == []
+        assert [symbol.name for symbol in result.symbols] == ["f", "g"]
+        f_calls = {
+            call.target_name
+            for call in result.calls
+            if call.caller_symbol_id == "scripts/flow.tcl::f"
+        }
+        g_calls = {
+            call.target_name
+            for call in result.calls
+            if call.caller_symbol_id == "scripts/flow.tcl::g"
+        }
+        assert f_calls == expected_calls
+        assert g_calls == {"sentinel"}
 
 
 def test_a_tcltest_file_is_tcl_and_other_dot_test_files_are_not() -> None:
