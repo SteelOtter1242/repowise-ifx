@@ -157,3 +157,11 @@ def get_identity_presenter() -> IdentityPresenter:
     return load_identity_presenter()
 
 
+def get_startup_identity_presenter() -> IdentityPresenter:
+    """Reject a request for protected output after raw policy initialization."""
+    presenter = get_identity_presenter()
+    if os.environ.get("REPOWISE_IDENTITY_MODE") == "pseudonymized" and not presenter.protected:
+        raise IdentityPresentationError("Identity presentation policy changed; restart the process")
+    return presenter
+
+

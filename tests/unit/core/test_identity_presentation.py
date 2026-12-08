@@ -12,6 +12,8 @@ from repowise.core.identity_presentation import (
     IdentityPresentationError,
     IdentityPresenter,
     IdentityProvenance,
+    get_identity_presenter,
+    get_startup_identity_presenter,
     load_identity_presenter,
 )
 
@@ -64,6 +66,18 @@ def test_raw_mode_preserves_values_and_does_not_require_secrets() -> None:
         "",
         "agent",
     )
+
+
+def test_protection_requested_after_raw_start_requires_restart(monkeypatch) -> None:
+    get_identity_presenter.cache_clear()
+    try:
+        monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "raw")
+        assert not get_startup_identity_presenter().protected
+        monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+        with pytest.raises(IdentityPresentationError, match="restart"):
+            get_startup_identity_presenter()
+    finally:
+        get_identity_presenter.cache_clear()
 
 
 def test_protected_configuration_fails_closed(tmp_path) -> None:
