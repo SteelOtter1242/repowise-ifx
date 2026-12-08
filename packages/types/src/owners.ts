@@ -47,6 +47,7 @@ export interface OwnerFileEntry {
 }
 
 export interface OwnerCoAuthor {
+  key?: string | null;
   name: string;
   email: string | null;
   shared_files: number;
@@ -189,6 +190,12 @@ export type KnowledgeMatrixFile = [
  * 5 people; anyone outside them holds less than the fifth share.
  */
 export interface KnowledgeMatrix {
+  identity_presentation?: {
+    mode: string;
+    version: number;
+    scope: string;
+    key_version: string;
+  } | null;
   authors: KnowledgeMatrixAuthor[];
   /** Directory per index; "" is the repository root. */
   dirs: string[];

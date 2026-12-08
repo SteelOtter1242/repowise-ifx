@@ -31,6 +31,7 @@ from repowise.core.persistence.models import (
 from repowise.core.repo_config import analysis_git_pathspecs, analysis_paths, load_repo_config
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.services.index_storage import index_storage_bytes
+from repowise.server.services.owner_profile import owner_data
 
 router = APIRouter(
     prefix="/api/repos",
@@ -104,9 +105,7 @@ async def _most_central(session: AsyncSession, repo_id: str) -> dict[str, Any] |
     return {"path": central[0], "pagerank": round(float(central[1]), 4)}
 
 
-async def _symbol_records(
-    session: AsyncSession, repo_id: str, is_test: Any
-) -> dict[str, Any]:
+async def _symbol_records(session: AsyncSession, repo_id: str, is_test: Any) -> dict[str, Any]:
     """Function, symbol-shape and function-blame records."""
     functions = await _rows(
         session,
@@ -137,7 +136,9 @@ async def _symbol_records(
     ).first()
     blame = await _rows(
         session,
-        select(GitFunctionBlame.function_name, GitFunctionBlame.file_path, GitFunctionBlame.mod_count)
+        select(
+            GitFunctionBlame.function_name, GitFunctionBlame.file_path, GitFunctionBlame.mod_count
+        )
         .where(
             GitFunctionBlame.repository_id == repo_id,
             # The churn the biomarkers scored, as before rows kept for owners only.
@@ -251,13 +252,29 @@ async def stats_highlights(
     records.update({k: v for k, v in optional.items() if v})
 
     rhythm = activity["rhythm"]
-    rhythm["code_half_life_days"] = sh.code_half_life(all_meta, activity["origin"]["last_commit_at"])
+    rhythm["code_half_life_days"] = sh.code_half_life(
+        all_meta, activity["origin"]["last_commit_at"]
+    )
     people = {
         **sh.build_people(all_meta, commits),
         "contributor_count": activity["origin"]["contributor_count"],
         "chronotypes": activity["chronotypes"],
         "arrivals": activity["arrivals"],
     }
+    from repowise.core.identity_presentation import get_identity_presenter
+
+    if get_identity_presenter().protected:
+        from repowise.server.services.identity_presentation import present_observation
+
+        resolve = (await owner_data(session, repo_id)).resolve
+        author = activity["origin"].get("first_commit_author")
+        if author:
+            person = present_observation(resolve, author, None)
+            activity["origin"]["first_commit_author"] = person.name if person else author
+        for item in people["chronotypes"] + people["arrivals"]:
+            person = present_observation(resolve, item.get("name"), None)
+            if person:
+                item["name"] = person.name
     # Absent, not zero, where no local index exists to measure.
     index_size = await index_storage_bytes(repo.local_path)
     return {

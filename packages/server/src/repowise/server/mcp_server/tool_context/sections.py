@@ -527,8 +527,8 @@ async def _symbol_last_change(card: CardState, file_path: str) -> dict[str, Any]
         "days_ago": await _days_since_last_change(
             card.session, card.repo_id, moment, card.query.as_of_ts
         ),
-        "author": found["author"],
     }
+    change["author"] = found["author"]
     if found["authored"]:
         change["authored"] = found["authored"]
     if found["ref"]:

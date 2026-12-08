@@ -50,6 +50,30 @@ async def test_get_risk_single_target(setup_mcp):
         assert "is_entry_point" in s
 
 
+async def test_pseudonymized_mode_keeps_get_risk_available(
+    setup_mcp, tmp_path, monkeypatch
+):
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.mcp_server import get_risk
+
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        result = await get_risk(["src/auth/service.py"], include=["owners"])
+        card = result["targets"]["src/auth/service.py"]
+        assert card["primary_owner"] == "Alice"
+        assert card["owner_pct"] > 0
+        assert "risk_summary" in card
+    finally:
+        get_identity_presenter.cache_clear()
+
+
 @pytest.mark.asyncio
 async def test_get_risk_multiple_targets(setup_mcp):
     from repowise.server.mcp_server import get_risk

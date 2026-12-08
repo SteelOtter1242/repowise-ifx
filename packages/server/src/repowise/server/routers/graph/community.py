@@ -186,9 +186,7 @@ async def get_community_detail(
     signals = await collect_node_signals(session, repo_id, member_paths)
     hot_count = sum(1 for p in member_paths if signals.get(p, EMPTY_SIGNALS).shown_hotspot)
     dead_count = sum(1 for p in member_paths if signals.get(p, EMPTY_SIGNALS).is_dead)
-    decision_count = sum(
-        1 for p in member_paths if signals.get(p, EMPTY_SIGNALS).has_decision
-    )
+    decision_count = sum(1 for p in member_paths if signals.get(p, EMPTY_SIGNALS).has_decision)
 
     # Most files owned, not most commits: ownership is denormalised onto
     # GitMetadata.primary_owner_name and there is no per-(file, author) table to
@@ -204,6 +202,18 @@ async def get_community_detail(
         primary_owner, primary_owner_file_count = max(
             owner_files.items(), key=lambda kv: (kv[1], kv[0])
         )
+        from repowise.core.identity_presentation import get_identity_presenter
+
+        if get_identity_presenter().protected:
+            from repowise.server.services.identity_presentation import present_observation
+
+            labels = {
+                signals[p].presented_primary_owner
+                for p in member_paths
+                if p in signals and signals[p].primary_owner == primary_owner
+            }
+            person = present_observation(None, primary_owner, None)
+            primary_owner = next(iter(labels)) if len(labels) == 1 else person.name
 
     # LOC-weighted mean over the members that carry a score, matching
     # `rollup_health`: effective score prefers the split defect_score and falls

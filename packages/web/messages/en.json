@@ -26,6 +26,8 @@
     "switchToDarkTheme": "Switch to dark theme",
     "switchToLightTheme": "Switch to light theme",
     "skipToContent": "Skip to content",
+    "identityProtected": "Assessment labels pseudonymized",
+    "identityProtectedTooltip": "Assessment contributor labels are pseudonymized. Evidence, prose, technical data, and external links may still identify people.",
     "expandSidebar": "Expand sidebar",
     "collapseSidebar": "Collapse sidebar",
     "openNavMenu": "Open navigation menu",

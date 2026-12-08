@@ -32,13 +32,15 @@ class HistoryParams:
     until: datetime | None
     delta: str | None
     touches_hotspot: bool
+    author_observations: tuple[tuple[str | None, str | None], ...] | None = None
 
     def commit_filter(self, **feed: Any) -> crud.CommitFilter:
         """The commit filter, plus the caller's own fields (the feed's
         *authorship* / *kind* / *high_shas*, the current analyzer *stamp*)."""
         return crud.CommitFilter(
             **feed,
-            author=self.author,
+            author=self.author if self.author_observations is None else None,
+            author_observations=self.author_observations,
             area=self.area,
             since=self.since,
             until=self.until,

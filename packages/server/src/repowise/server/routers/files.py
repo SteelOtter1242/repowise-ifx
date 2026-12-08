@@ -431,6 +431,16 @@ async def file_detail(
     snapshots = await crud.list_health_snapshots(
         session, repo_id, limit=crud.FILE_TREND_SNAPSHOT_WINDOW
     )
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.services.identity_presentation import (
+        present_observation,
+        project_git_metadata,
+    )
+    from repowise.server.services.owner_profile import owner_data
+
+    resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
     health = {
         "metric": _metric_to_dict(metric, _primary_and_magnitude(scored)) if metric else None,
         # None for a file with no score: rebuilt from findings it would read 10.0.
@@ -442,15 +452,23 @@ async def file_detail(
         "findings": [_finding_dict(f, slim=slim) for f in findings],
         "gated": gated,
         "trend": _file_trend_to_dict(file_trend(snapshots, file_path)),
-        "signals": _file_signals_to_dict(file_signals(git_meta, degrees)),
+        "signals": _file_signals_to_dict(file_signals(git_meta, degrees), git_meta, resolve),
     }
 
     # --- Git history ------------------------------------------------------
     git: dict | None = None
     if git_meta is not None:
-        git = _hotspot_from_row(git_meta).model_dump(mode="json")
+        git = _hotspot_from_row(git_meta, resolve).model_dump(mode="json")
         git["significant_commits"] = _json_or(git_meta.significant_commits_json, [])
         git["top_authors"] = _json_or(git_meta.top_authors_json, [])
+        if resolve:
+            from repowise.server.schemas.git import GitMetadataResponse
+
+            projected = project_git_metadata(
+                GitMetadataResponse.from_orm(git_meta, attribution_on=False), resolve
+            )
+            git["significant_commits"] = projected.significant_commits
+            git["top_authors"] = projected.top_authors
         git["co_change_partners"] = _json_or(git_meta.co_change_partners_json, [])
         # symbol_id -> counted fixes that landed in it. Joined here rather than
         # onto HotspotResponse so the hotspots list does not carry a per-symbol
@@ -624,7 +642,21 @@ async def file_detail(
         "coverage": coverage,
         "graph": graph,
         "symbols": [_symbol_slim(s) for s in symbol_rows],
-        "function_blame": [_blame_to_dict(b) for b in blame_rows],
+        "function_blame": [
+            {
+                **_blame_to_dict(b),
+                **(
+                    {
+                        "owner_name": person.name if person else None,
+                        "owner_email": person.email if person else None,
+                    }
+                    if resolve
+                    and (person := present_observation(resolve, b.owner_name, b.owner_email))
+                    else ({"owner_name": None, "owner_email": None} if resolve else {})
+                ),
+            }
+            for b in blame_rows
+        ],
         "function_blame_count": blame_count,
         "governing_decisions": governing,
         "dead_code": dead_code,

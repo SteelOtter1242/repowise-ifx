@@ -121,7 +121,11 @@ def _scope(repo_id: str, held: frozenset[str]) -> Select[Any]:
     """Hotspot rows outside the held origins, each with its rank by score."""
     g = GitMetadata
     rank = func.row_number().over(
-        order_by=(g.temporal_hotspot_score.desc().nulls_last(), g.churn_percentile.desc(), g.file_path)
+        order_by=(
+            g.temporal_hotspot_score.desc().nulls_last(),
+            g.churn_percentile.desc(),
+            g.file_path,
+        )
     )
     stmt = select(g.id.label("id"), rank.label("rank")).where(
         g.repository_id == repo_id, g.is_hotspot.is_(True)
@@ -159,7 +163,9 @@ def _search_clause(q: str) -> ColumnElement[bool]:
     needle = q.lower()
     return or_(
         func.lower(GitMetadata.file_path).contains(needle, autoescape=True),
-        func.lower(func.coalesce(GitMetadata.primary_owner_name, "")).contains(needle, autoescape=True),
+        func.lower(func.coalesce(GitMetadata.primary_owner_name, "")).contains(
+            needle, autoescape=True
+        ),
     )
 
 
@@ -228,7 +234,9 @@ async def list_hotspots(session: AsyncSession, repo_id: str, query: HotspotQuery
     listing = base if narrow is None else base.where(narrow())
     column = _sort_columns(g)[query.sort]
     ordered = column.desc() if query.descending else column.asc()
-    page = listing.order_by(ordered.nulls_last(), scope.c.rank).limit(query.limit).offset(query.offset)
+    page = (
+        listing.order_by(ordered.nulls_last(), scope.c.rank).limit(query.limit).offset(query.offset)
+    )
     rows = [(r[0], int(r[1])) for r in (await session.execute(page)).all()]
     total = facets["total"] if narrow is None else facets[query.filter]
     return HotspotListing(rows=rows, total=total, facets=facets)

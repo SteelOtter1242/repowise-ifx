@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence.models import DecisionRecord
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.schemas import (
@@ -21,12 +22,16 @@ from repowise.server.schemas import (
     ModuleHealthSummary,
     Paginated,
 )
+from repowise.server.services.identity_presentation import (
+    present_observation,
+)
 from repowise.server.services.module_health import (
     aggregate_modules,
     build_single_file_health,
     detail_extras,
     summarize,
 )
+from repowise.server.services.owner_profile import owner_data
 
 router = APIRouter(
     prefix="/api/repos",
@@ -49,7 +54,16 @@ async def list_module_health(
     session: AsyncSession = Depends(get_db_session),
 ) -> Paginated[ModuleHealthSummary]:
     accs = await aggregate_modules(session, repo_id)
-    rows = [ModuleHealthSummary(**summarize(a)) for a in accs.values()]
+    data = await owner_data(session, repo_id) if get_identity_presenter().protected else None
+    resolve = data.resolve if data else None
+    rows = []
+    for acc in accs.values():
+        base = summarize(acc)
+        if resolve and base["primary_owner"]:
+            name = base["primary_owner"]
+            person = present_observation(resolve, name, acc.owner_emails.get(name))
+            base["primary_owner"] = person.name if person else name
+        rows.append(ModuleHealthSummary(**base))
 
     # Default ascending for health_score (worst first); descending for others.
     if sort == "health_score":
@@ -104,6 +118,21 @@ async def _decision_refs(
     return refs
 
 
+def _project_owners(base: dict, owners: list[dict], resolve) -> None:
+    if not resolve:
+        return
+    primary = base["primary_owner"]
+    for owner in owners:
+        raw_name = owner["name"]
+        person = present_observation(resolve, raw_name, owner.get("email"))
+        if person is not None:
+            owner["key"] = person.key
+            owner["name"] = person.name
+            owner["email"] = person.email
+        if raw_name == primary:
+            base["primary_owner"] = owner["name"]
+
+
 @router.get(
     "/{repo_id}/modules/health/{module_path:path}",
     response_model=ModuleHealthDetail,
@@ -116,6 +145,8 @@ async def get_module_health(
     from repowise.server.services.module_health import top_level_module
 
     accs = await aggregate_modules(session, repo_id)
+    data = await owner_data(session, repo_id) if get_identity_presenter().protected else None
+    resolve = data.resolve if data else None
     decoded = unquote(module_path)
 
     # 1. Exact module match
@@ -123,6 +154,7 @@ async def get_module_health(
     if acc is not None:
         base = summarize(acc)
         extras = detail_extras(acc)
+        _project_owners(base, extras["owners"], resolve)
         return ModuleHealthDetail(
             **base,
             owners=[ModuleHealthOwner(**o) for o in extras["owners"]],
@@ -140,6 +172,7 @@ async def get_module_health(
         top_hotspots = single.pop("top_hotspots")
         governing_decisions = single.pop("governing_decisions")
         contributor_count = single.pop("contributor_count")
+        _project_owners(single, owners, resolve)
         return ModuleHealthDetail(
             **single,
             owners=[ModuleHealthOwner(**o) for o in owners],
@@ -153,6 +186,7 @@ async def get_module_health(
     if acc is not None:
         base = summarize(acc)
         extras = detail_extras(acc)
+        _project_owners(base, extras["owners"], resolve)
         return ModuleHealthDetail(
             **base,
             owners=[ModuleHealthOwner(**o) for o in extras["owners"]],

@@ -61,7 +61,7 @@ export default function ModuleHealthPage() {
           ]}
           LinkComponent={Link}
           onSelectOwner={(o) => {
-            const key = o.email ?? `name:${o.name}`;
+            const key = o.key ?? o.email ?? `name:${o.name}`;
             router.push(`/repos/${id}/owners/${encodeURIComponent(key)}`);
           }}
           onSelectFile={(p) => router.push(fileEntityPath(`/repos/${id}`, p))}

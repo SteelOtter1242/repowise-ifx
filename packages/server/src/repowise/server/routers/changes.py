@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -27,6 +28,7 @@ from repowise.core.changes.collect import (
 )
 from repowise.core.changes.evidence import ChangeEvidence, item_line
 from repowise.core.changes.record import change_record
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.issue_links import record_linked_issues
 from repowise.core.persistence.database import get_session
@@ -57,6 +59,8 @@ from repowise.server.services.history.health import (
     period_response,
     rollup_response,
 )
+from repowise.server.services.identity_presentation import author_observations, present_observation
+from repowise.server.services.owner_profile import owner_data
 
 router = APIRouter(
     prefix="/api/repos",
@@ -104,6 +108,11 @@ async def list_changes(
     to health. ``since``/``until`` read ``merged_at``; ``delta`` and
     ``touches_hotspot`` judge the change's rollup."""
     attribution = await _attribution(session, repo_id)
+    if get_identity_presenter().protected and params.author:
+        params = replace(
+            params,
+            author_observations=await author_observations(session, repo_id, params.author),
+        )
     stamp = await current_stamp(session, repo_id)
     where = await narrow_by_health(
         session,
@@ -121,8 +130,14 @@ async def list_changes(
         rows, total = await crud.list_changes(session, repo_id, where, limit=limit, offset=offset)
     health = await change_health(session, repo_id, [_inputs(r) for r in rows], stamp)
     items = []
+    resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
     for r in rows:
-        item = summary_from_record(change_record(r, attribution=attribution))
+        record = change_record(r, attribution=attribution)
+        if resolve is not None:
+            _present_record(record, resolve)
+        item = summary_from_record(record)
         item.health = rollup_response(health[r.change_id].rollup)
         item.touches_hotspot = health[r.change_id].touches_hotspot
         if evidence:
@@ -148,7 +163,8 @@ def _change_filter(params: HistoryParams, **narrow: str | None) -> crud.ChangeFi
         **narrow,
         since=params.since,
         until=params.until,
-        author=params.author,
+        author=params.author if params.author_observations is None else None,
+        author_observations=params.author_observations,
         area=params.area,
     )
 
@@ -167,6 +183,11 @@ async def changes_summary(
     """A period headline: how many changes made health better, worse, both or
     neither (improvements first), and the findings behind it."""
     await _attribution(session, repo_id)
+    if get_identity_presenter().protected and params.author:
+        params = replace(
+            params,
+            author_observations=await author_observations(session, repo_id, params.author),
+        )
     summary = await change_period_summary(
         session,
         repo_id,
@@ -195,6 +216,8 @@ async def get_change(
     if row is None:
         raise HTTPException(status_code=404, detail="Change not found")
     record = change_record(row, attribution=attribution)
+    if get_identity_presenter().protected:
+        _present_record(record, (await owner_data(session, repo_id)).resolve)
     record["metadata"]["linked_issues"] = await record_linked_issues(session, repo_id, record)
     record["health"], record["touches_hotspot"] = await change_detail_health(
         session, repo_id, _inputs(row), await current_stamp(session, repo_id)
@@ -223,6 +246,13 @@ async def get_change(
                 item["line"] = item_line(item)
             record["evidence"] = wire
     return ChangeRecord(**record, commit_count=len(record["commits"]))
+
+
+def _present_record(record: dict, resolve: Any) -> None:
+    author = record["author"]
+    person = present_observation(resolve, author["name"], author["email"])
+    if person is not None:
+        record["author"] = {"name": person.name, "email": person.email or ""}
 
 
 def _build(

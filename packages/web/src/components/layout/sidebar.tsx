@@ -12,6 +12,7 @@ import {
   ListChecks,
   PanelLeft,
   Search,
+  ShieldCheck,
 } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import {
@@ -50,6 +51,7 @@ interface SidebarProps {
    * invited to onboard.
    */
   reposUnavailable?: boolean;
+  identityProtected?: boolean;
 }
 
 export function Sidebar({
@@ -57,10 +59,13 @@ export function Sidebar({
   activeRepoId,
   workspace,
   reposUnavailable = false,
+  identityProtected,
 }: SidebarProps) {
   const t = useTranslations("nav");
   const ts = useTranslations("shell");
   const isWorkspace = workspace?.is_workspace ?? false;
+  const isIdentityProtected =
+    identityProtected ?? (workspace?.identity_mode != null && workspace.identity_mode !== "raw");
   const pathname = usePathname();
   const derivedActiveRepoId = React.useMemo(() => {
     if (activeRepoId) return activeRepoId;
@@ -124,10 +129,41 @@ export function Sidebar({
         )}
       >
         <BrandLogo size={28} />
-        {!isIconOnly && (
-          <span className="text-base font-semibold text-[var(--color-text-primary)] tracking-tight flex-1 truncate">
-            repowise
-          </span>
+        {!isIconOnly ? (
+          <div className="flex items-center gap-1.5 flex-1 min-w-0">
+            <span className="text-base font-semibold text-[var(--color-text-primary)] tracking-tight truncate">
+              repowise
+            </span>
+            {isIdentityProtected && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    role="img"
+                    aria-label={ts("identityProtected")}
+                    className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
+                  >
+                    <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">{ts("identityProtectedTooltip")}</TooltipContent>
+              </Tooltip>
+            )}
+          </div>
+        ) : (
+          isIdentityProtected && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span
+                  role="img"
+                  aria-label={ts("identityProtected")}
+                  className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
+                >
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="right">{ts("identityProtectedTooltip")}</TooltipContent>
+            </Tooltip>
+          )
         )}
         <button
           onClick={() => setCollapsed((c) => !c)}

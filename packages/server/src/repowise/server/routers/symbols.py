@@ -82,6 +82,30 @@ async def _attach_blame(
         )
     )
     by_id = {b.symbol_id: b for b in rows.scalars().all()}
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.services.identity_presentation import (
+        ambiguous_owner_names,
+        present_observation,
+    )
+    from repowise.server.services.owner_profile import owner_data
+
+    protected = get_identity_presenter().protected
+    names: dict[str, str] = {}
+    if protected:
+        data = await owner_data(session, repo_id)
+        ambiguous = ambiguous_owner_names(data)
+        for row in data.git_rows:
+            observations = [
+                (row["primary_owner_name"], row["primary_owner_email"]),
+                *((a.get("name"), a.get("email")) for a in row["top_authors_json"]),
+            ]
+            for name, email in observations:
+                if name and name not in names:
+                    person = present_observation(
+                        data.resolve, name, None if name in ambiguous else email
+                    )
+                    if person:
+                        names[name] = person.name
     for s in items:
         b = by_id.get(s.symbol_id)
         if b is None:
@@ -89,7 +113,12 @@ async def _attach_blame(
         s.blame_mod_count = b.mod_count
         s.blame_recent_mod_count = b.recent_mod_count
         s.blame_median_author_time = b.median_author_time
-        s.blame_owner_name = b.owner_name
+        if protected and b.owner_name and b.owner_name not in names:
+            from repowise.server.services.identity_presentation import present_observation
+
+            person = present_observation(None, b.owner_name, None)
+            names[b.owner_name] = person.name
+        s.blame_owner_name = names.get(b.owner_name) if protected else b.owner_name
         s.blame_owner_line_pct = b.owner_line_pct
     return items
 
@@ -415,6 +444,18 @@ async def symbol_detail(
     # Parent-file context for the "open file page" affordance.
     file_metrics = await crud.get_health_metrics(session, repo_id, file_paths=[sym.file_path])
     git_meta = await crud.get_git_metadata(session, repo_id, sym.file_path)
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.services.identity_presentation import present_observation
+    from repowise.server.services.owner_profile import owner_data
+
+    primary_owner = git_meta.primary_owner_name if git_meta else None
+    if git_meta and get_identity_presenter().protected:
+        person = present_observation(
+            (await owner_data(session, repo_id)).resolve,
+            git_meta.primary_owner_name,
+            git_meta.primary_owner_email,
+        )
+        primary_owner = person.name if person else None
     file_context = {
         "file_path": sym.file_path,
         "health_score": (
@@ -423,7 +464,7 @@ async def symbol_detail(
             else None
         ),
         "is_hotspot": bool(git_meta.is_hotspot) if git_meta else None,
-        "primary_owner": git_meta.primary_owner_name if git_meta else None,
+        "primary_owner": primary_owner,
         "language": sym.language,
     }
 

@@ -12,6 +12,28 @@ import pytest
 
 
 @pytest.mark.asyncio
+async def test_pseudonymized_mode_keeps_get_why_available(setup_mcp, tmp_path, monkeypatch):
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.mcp_server import get_why
+
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        result = await get_why("src/auth/service.py", include=["history"])
+        assert result["mode"] == "path"
+        assert result["origin_story"]["available"] is True
+        assert result["candidates"][0]["title"] == "Use JWT for authentication"
+    finally:
+        get_identity_presenter.cache_clear()
+
+
+@pytest.mark.asyncio
 async def test_get_why_natural_language(setup_mcp):
     from repowise.server.mcp_server import get_why
 

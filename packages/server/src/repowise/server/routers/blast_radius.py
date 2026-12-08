@@ -25,6 +25,7 @@ from repowise.core.analysis.change_candidates import (
     resolve_change_request,
 )
 from repowise.core.analysis.pr_blast import PRBlastRadiusAnalyzer, run_commands
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence import crud
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.index_cache import IndexStampCache
@@ -41,6 +42,8 @@ from repowise.server.schemas.blast_radius import (
     ChangeHealthCheckResponse,
     ChangeReview,
 )
+from repowise.server.services.identity_presentation import present_observation
+from repowise.server.services.owner_profile import owner_data
 
 if TYPE_CHECKING:
     from repowise.core.analysis.change_health.check import HealthCheck
@@ -196,6 +199,46 @@ router = APIRouter(
 )
 
 
+async def _project_blast_identities(
+    session: AsyncSession, repo_id: str, result: dict[str, Any]
+) -> dict[str, Any]:
+    """Project reviewer and changed-owner identities without mutating cached analysis."""
+    if not get_identity_presenter().protected:
+        return result
+    resolve = (await owner_data(session, repo_id)).resolve
+
+    def _entry(row: dict[str, Any]) -> dict[str, Any]:
+        person = present_observation(resolve, row.get("name"), row.get("email"))
+        out = {**row, "email": (person.email or "") if person else ""}
+        if "name" in row:
+            out["name"] = person.name if person else None
+        return out
+
+    projected = {
+        **result,
+        "recommended_reviewers": [_entry(r) for r in result.get("recommended_reviewers", [])],
+    }
+    if result.get("changed_owners") is not None:
+        projected["changed_owners"] = [_entry(o) for o in result["changed_owners"]]
+    return projected
+
+
+async def _project_candidate_dict(
+    session: AsyncSession, repo_id: str, candidate: dict[str, Any]
+) -> dict[str, Any]:
+    """Present commit authors on change candidates."""
+    if not get_identity_presenter().protected:
+        return candidate
+    out = {**candidate}
+    if out.get("kind") == "commit" and out.get("head_sha"):
+        row = await crud.get_git_commit(session, repo_id, out["head_sha"])
+        resolve = (await owner_data(session, repo_id)).resolve
+        if row is not None:
+            person = present_observation(resolve, row.author_name, row.author_email)
+            out["author"] = person.name if person else row.author_name
+    return out
+
+
 @router.post("/{repo_id}/blast-radius", response_model=BlastRadiusResponse)
 @read_route
 async def analyze_blast_radius(
@@ -216,7 +259,7 @@ async def analyze_blast_radius(
         max_depth=body.max_depth,
         with_graph=body.with_graph,
     )
-    return BlastRadiusResponse(**result)
+    return BlastRadiusResponse(**(await _project_blast_identities(session, repo_id, result)))
 
 
 async def _checkout(session: AsyncSession, repo_id: str) -> str | None:
@@ -250,8 +293,13 @@ async def list_blast_radius_changes(
         _WARMING[warm_key] = task
         task.add_done_callback(lambda _t, k=warm_key: _WARMING.pop(k, None))
     # The health check reads both sides of a change from git, so it needs the checkout.
+    payload = candidates.to_dict()
+    if get_identity_presenter().protected:
+        payload["changes"] = [
+            await _project_candidate_dict(session, repo_id, c) for c in payload["changes"]
+        ]
     return ChangeCandidatesResponse(
-        **candidates.to_dict(), health_check_supported=candidates.working_tree_supported
+        **payload, health_check_supported=candidates.working_tree_supported
     )
 
 
@@ -363,10 +411,14 @@ async def _change_analysis(
         raise
     if reviewing is not None:
         scored, unavailable = await reviewing
+    paged = await _project_blast_identities(session, repo_id, _page(result, analyzed, body))
+    change_dict = (
+        await _project_candidate_dict(session, repo_id, change.to_dict()) if change else None
+    )
     return ChangeBlastRadiusResponse(
-        **_page(result, analyzed, body),
+        **paged,
         change_id=change_id,
-        change=change.to_dict() if change else None,
+        change=change_dict,
         changed_files=analyzed,
         changed_files_total=len(files),
         review=scored,

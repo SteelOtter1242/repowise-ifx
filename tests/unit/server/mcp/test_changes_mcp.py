@@ -19,6 +19,7 @@ from repowise.core import attribution
 from repowise.core.persistence import crud
 from repowise.core.persistence.models import GitMetadata
 from repowise.core.suspects.index import NOTE
+from tests.unit.server.test_owners_presentation import identity_policy  # noqa: F401
 
 _FULL = {
     "abc1234": "abc1234" + "0" * 33,
@@ -111,6 +112,32 @@ def _attribution_off(root: Path) -> None:
 
 
 # -- get_context ----------------------------------------------------------------
+
+
+async def test_pseudonymized_mode_preserves_mcp_change_details(
+    setup_mcp, session, monkeypatch, identity_policy  # noqa: F811
+):
+    from repowise.server.mcp_server import _changes, get_context, get_risk
+
+    async def linked_issues(*args):
+        return ["Fixture Person <person@example.com>"]
+
+    monkeypatch.setattr(_changes, "record_linked_issues", linked_issues)
+
+    path = "src/auth/service.py"
+    await _seed(
+        session,
+        [_row("pr-2", 2, [path], title="Fix for Fixture Person <person@example.com>")],
+    )
+    result = await get_context(targets=["change:pr-2", path], include=["changes"])
+    card = result["targets"]["change:pr-2"]
+    recent = result["targets"][path]["recent_changes"][0]
+    risk = await get_risk(targets=[path], include=["changes"])
+    risk_recent = risk["targets"][path]["recent_changes"][0]
+    for entry in (card, recent, risk_recent):
+        assert entry["id"] == "pr-2"
+        assert entry["title"] == "Fix for Fixture Person <person@example.com>"
+    assert card["linked_issues"] == ["Fixture Person <person@example.com>"]
 
 
 @pytest.mark.asyncio

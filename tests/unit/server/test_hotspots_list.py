@@ -158,6 +158,54 @@ async def test_search_matches_path_or_owner_and_keeps_global_rank(
 
 
 @pytest.mark.asyncio
+async def test_hotspot_search_and_facets_are_unchanged_by_identity_mode(
+    client: AsyncClient, app, tmp_path, monkeypatch
+) -> None:
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.services import hotspots
+
+    get_identity_presenter.cache_clear()
+    hotspots.clear_hotspot_cache()
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "raw")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "workspace-one")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    try:
+        repo = await create_test_repo(client)
+        await _seed(app.state.session_factory, repo["id"])
+        raw = await _list(client, repo["id"], q="Grace")
+        assert raw["total"] == raw["facets"]["total"] == 1
+
+        monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+        get_identity_presenter.cache_clear()
+        protected = await _list(client, repo["id"], q="Grace")
+        assert protected["total"] == protected["facets"]["total"] == 1
+
+        calls = []
+        original = hotspots._count_facets
+
+        async def count(*args):
+            calls.append(1)
+            return await original(*args)
+
+        monkeypatch.setattr(hotspots, "_count_facets", count)
+        await _list(client, repo["id"], q="core")
+        await _list(client, repo["id"], q="core")
+        assert len(calls) == 1
+
+        monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "raw")
+        get_identity_presenter.cache_clear()
+        raw_again = await _list(client, repo["id"], q="Grace")
+        assert raw_again["total"] == raw_again["facets"]["total"] == 1
+    finally:
+        get_identity_presenter.cache_clear()
+        hotspots.clear_hotspot_cache()
+
+
+@pytest.mark.asyncio
 async def test_sort_and_offset_page_through_the_whole_set(client: AsyncClient, app) -> None:
     repo = await create_test_repo(client)
     await _seed(app.state.session_factory, repo["id"])

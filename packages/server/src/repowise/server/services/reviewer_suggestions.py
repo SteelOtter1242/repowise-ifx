@@ -12,8 +12,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis import reviewers as _fold
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence.models import GitMetadata
 from repowise.server.schemas import ReviewerSuggestion
+from repowise.server.services.identity_presentation import present_observation
+from repowise.server.services.owner_profile import owner_data
 
 
 async def suggest_reviewers(
@@ -54,7 +57,11 @@ async def suggest_reviewers(
             .all()
         )
 
-    return [
-        ReviewerSuggestion(**s)
-        for s in _fold.suggest_reviewers(direct_rows, cochange_rows, limit=limit)
-    ]
+    suggestions = _fold.suggest_reviewers(direct_rows, cochange_rows, limit=limit)
+    if get_identity_presenter().protected:
+        resolve = (await owner_data(session, repo_id)).resolve
+        for suggestion in suggestions:
+            person = present_observation(resolve, suggestion["name"], suggestion["email"])
+            suggestion["name"] = person.name if person else ""
+            suggestion["email"] = person.email if person else None
+    return [ReviewerSuggestion(**s) for s in suggestions]

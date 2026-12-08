@@ -16,11 +16,13 @@ import gc
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.schemas import (
     ArchitectureViewResponse,
@@ -55,6 +57,8 @@ from repowise.server.services.c4_builder.structurizr import (
     DEFAULT_FILENAME as STRUCTURIZR_FILENAME,
 )
 from repowise.server.services.c4_builder.structurizr import to_dsl
+from repowise.server.services.identity_presentation import present_observation
+from repowise.server.services.owner_profile import owner_data
 from repowise.server.services.zoom_builder import ZoomMap, build_zoom_map
 
 router = APIRouter(
@@ -178,6 +182,25 @@ async def get_c4_structurizr(
     there a wrong path is a typo worth naming.
     """
     model = await c4_builder.build_model(session, repo_id, include_components=components)
+    if get_identity_presenter().protected:
+        data = await owner_data(session, repo_id)
+        owners = {}
+        for row in data.git_rows:
+            name, email = row["primary_owner_name"], row["primary_owner_email"]
+            if name:
+                person = present_observation(data.resolve, name, email)
+                if person:
+                    owners[name] = person.name
+        model = replace(
+            model,
+            box_signals={
+                key: replace(
+                    signals,
+                    primary_owner=owners.get(signals.primary_owner, signals.primary_owner),
+                )
+                for key, signals in model.box_signals.items()
+            },
+        )
     dsl = to_dsl(
         model,
         standalone=standalone,

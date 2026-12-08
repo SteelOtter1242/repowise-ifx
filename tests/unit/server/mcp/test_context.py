@@ -428,6 +428,28 @@ async def test_file_on_git_preferred_over_partial_module(setup_mcp_multi):
 
 
 @pytest.mark.asyncio
+async def test_pseudonymized_mode_preserves_git_only_owner(setup_mcp_multi, tmp_path, monkeypatch):
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.mcp_server import get_context
+
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        result = await get_context(["src/api/client.py"], include=["ownership"], compact=False)
+        card = result["targets"]["src/api/client.py"]
+        assert card["primary_owner"] == "Carol"
+        assert card["ownership"]["primary_owner"] == "Carol"
+    finally:
+        get_identity_presenter.cache_clear()
+
+
+@pytest.mark.asyncio
 async def test_legacy_community_hint_unaffected_by_multi_module(setup_mcp_multi):
     """Extra module pages don't break the legacy community-N redirect rung."""
     from repowise.server.mcp_server import get_context
@@ -672,9 +694,7 @@ async def test_one_caller_joined_by_two_edge_types_is_listed_once(setup_mcp, ses
 
 
 @pytest.mark.asyncio
-async def test_high_fan_in_callers_signal_truncation(
-    setup_mcp, session, tmp_path, monkeypatch
-):
+async def test_high_fan_in_callers_signal_truncation(setup_mcp, session, tmp_path, monkeypatch):
     """A symbol with more callers than the display cap must report the TRUE
     total + a truncation flag, so a find-all-callers sweep is not silently
     misled into thinking the partial list is complete (S2 dogfood bug)."""
@@ -756,9 +776,7 @@ async def _add_tree(session) -> None:
     """
     from repowise.core.persistence.models import Repository
 
-    rid = (
-        await session.execute(__import__("sqlalchemy").select(Repository))
-    ).scalars().first().id
+    rid = (await session.execute(__import__("sqlalchemy").select(Repository))).scalars().first().id
 
     def _page(pid, ptype, title, path, *, parent=None, section=None, order=0):
         return Page(
@@ -870,7 +888,6 @@ async def test_get_context_meta_envelope(setup_mcp):
     assert "hint" not in meta
 
 
-
 def _card(name: str, *, symbols: int, callers: int, pad: int = 120) -> dict:
     return {
         "target": name,
@@ -978,7 +995,9 @@ def test_a_dropped_target_leads_the_response_with_its_recovery_call():
 
 def _crowd(n: int) -> dict:
     """*n* ordinary cards plus a miss with suggestions and an ambiguous symbol."""
-    targets = {f"src/m{i}.py": _card(f"src/m{i}.py", symbols=6, callers=4, pad=40) for i in range(n)}
+    targets = {
+        f"src/m{i}.py": _card(f"src/m{i}.py", symbols=6, callers=4, pad=40) for i in range(n)
+    }
     targets["src/missing.py"] = {
         "target": "src/missing.py",
         "error": "Target not found: 'src/missing.py'",
@@ -989,7 +1008,10 @@ def _crowd(n: int) -> dict:
         "type": "symbol",
         "docs": {
             "title": "run",
-            "candidates": [{"symbol_id": "src/amb.py::A::run"}, {"symbol_id": "src/amb.py::B::run"}],
+            "candidates": [
+                {"symbol_id": "src/amb.py::A::run"},
+                {"symbol_id": "src/amb.py::B::run"},
+            ],
         },
     }
     return {"targets": targets, "_meta": {}}

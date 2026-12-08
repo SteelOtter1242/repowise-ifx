@@ -15,12 +15,14 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.forges import read_remote_url, strip_credentials
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence import crud
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
 from repowise.server.routers.git import _hotspot_from_row
 from repowise.server.services import overview_payload as sections
 from repowise.server.services.hotspots import DEFAULT_HELD, HotspotQuery, list_hotspots
 from repowise.server.services.overview_counts import explore_counts
+from repowise.server.services.owner_profile import owner_data
 
 router = APIRouter(
     prefix="/api/repos",
@@ -50,7 +52,10 @@ async def _top_hotspots(session: AsyncSession, repo_id: str) -> list[dict[str, A
     # Here rather than in the service: rows are shaped by the git router's helper.
     # The first rows of the list the card links to, in the scope its count reads.
     listing = await list_hotspots(session, repo_id, HotspotQuery(limit=8, held=DEFAULT_HELD))
-    return [_hotspot_from_row(r).model_dump(mode="json") for r, _rank in listing.rows]
+    resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
+    return [_hotspot_from_row(r, resolve).model_dump(mode="json") for r, _rank in listing.rows]
 
 
 @router.get("/{repo_id}/overview-summary")
@@ -110,9 +115,7 @@ async def overview_summary(
         "health": await sections.health_block(session, repo_id, health_metrics, snapshot, repo),
         "languages": mix["languages"],
         "docs_config_languages": mix["docs_config_languages"],
-        **await sections.attention_block(
-            session, repo_id, cross_repo_cut_inputs(request, repo_id)
-        ),
+        **await sections.attention_block(session, repo_id, cross_repo_cut_inputs(request, repo_id)),
         "top_hotspots": await _top_hotspots(session, repo_id),
         "recent_decisions": await sections.recent_decisions(session, repo_id),
         "savings": await sections.savings_block(repo.local_path),

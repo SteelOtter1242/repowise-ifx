@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -28,8 +29,10 @@ from repowise.core.attribution import (
     attribution_share,
     commit_label,
 )
+from repowise.core.author_identity import IdentityResolver
 from repowise.core.co_change import MIN_CO_CHANGE_SUPPORT, parse_partners
 from repowise.core.git_refs import branch_change_range
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.ingestion.git_indexer._constants import (
     EVOLUTION_CATEGORIES,
     classify_commit_category,
@@ -90,7 +93,13 @@ from repowise.server.services.hotspots import (
     is_accelerating,
     list_hotspots,
 )
+from repowise.server.services.identity_presentation import (
+    author_observations,
+    present_observation,
+    project_git_metadata,
+)
 from repowise.server.services.module_health import top_level_module
+from repowise.server.services.owner_profile import owner_data
 from repowise.server.services.reviewer_suggestions import suggest_reviewers
 
 router = APIRouter(
@@ -106,12 +115,23 @@ router = APIRouter(
 # ---------------------------------------------------------------------------
 
 
-def _hotspot_from_row(r: GitMetadata) -> HotspotResponse:
+def _hotspot_from_row(r: GitMetadata, resolve: IdentityResolver | None = None) -> HotspotResponse:
     # churn_percentile is stored on a 0-1 scale (rank / total) but every UI
     # consumer treats it as a percentile rank in 0-100. Normalize here so
     # the API contract is unambiguous and the dashboard ChurnBar / scatter
     # / hotspots-mini render correctly without per-component hacks.
     churn_pct = (r.churn_percentile or 0.0) * 100.0
+    primary_owner = r.primary_owner_name
+    recent_owner = r.recent_owner_name
+    if get_identity_presenter().protected:
+        person = (
+            present_observation(resolve, r.primary_owner_name, r.primary_owner_email)
+            if resolve
+            else None
+        )
+        primary_owner = person.name if person else None
+        recent_person = present_observation(resolve, r.recent_owner_name, None) if resolve else None
+        recent_owner = recent_person.name if recent_person else r.recent_owner_name
     return HotspotResponse(
         file_path=r.file_path,
         commit_count_total=r.commit_count_total or 0,
@@ -119,9 +139,9 @@ def _hotspot_from_row(r: GitMetadata) -> HotspotResponse:
         commit_count_30d=r.commit_count_30d,
         churn_percentile=churn_pct,
         temporal_hotspot_score=r.temporal_hotspot_score,
-        primary_owner=r.primary_owner_name,
+        primary_owner=primary_owner,
         primary_owner_commit_pct=r.primary_owner_commit_pct,
-        recent_owner_name=r.recent_owner_name,
+        recent_owner_name=recent_owner,
         recent_owner_commit_pct=r.recent_owner_commit_pct,
         is_hotspot=r.is_hotspot,
         is_stable=r.is_stable,
@@ -380,6 +400,10 @@ async def get_commits(
     narrow the repository, like the other filters.
     """
     attribution_on = await repo_attribution_on(session, repo_id)
+    if get_identity_presenter().protected and params.author:
+        params = replace(
+            params, author_observations=await author_observations(session, repo_id, params.author)
+        )
     if not attribution_on:
         authorship = "all"
     ranks = await _commit_ranks(session, repo_id)
@@ -403,6 +427,12 @@ async def get_commits(
         _commit_from_row(r, ranks, author_counts, attribution_on=attribution_on, history=history)
         for r in rows
     ]
+    if get_identity_presenter().protected:
+        resolve = (await owner_data(session, repo_id)).resolve
+        for item, row in zip(items, rows, strict=True):
+            person = present_observation(resolve, row.author_name, row.author_email)
+            item.author_name = person.name if person else ""
+            item.author_email = person.email or "" if person else ""
     next_offset = offset + limit if offset + limit < total else None
     return Paginated[CommitResponse](
         items=items,
@@ -547,6 +577,10 @@ async def get_commit_health_summary(
 ) -> PeriodHealthSummaryResponse:
     """How many commits under the filters made health better, worse, both or
     neither, and the findings behind it; improvements first."""
+    if get_identity_presenter().protected and params.author:
+        params = replace(
+            params, author_observations=await author_observations(session, repo_id, params.author)
+        )
     where = params.commit_filter(stamp=await current_stamp(session, repo_id))
     summary = await commit_period_summary(session, repo_id, where)
     response = period_response(summary, params.since, params.until)
@@ -669,7 +703,7 @@ async def get_commit(
     files = await _commit_files(session, repo_id, row.sha)
     stamp = await current_stamp(session, repo_id)
     health = await _commit_health(session, repo_id, row.sha, stamp)
-    return _commit_detail_from_row(
+    response = _commit_detail_from_row(
         row,
         ranks,
         author_counts,
@@ -678,6 +712,13 @@ async def get_commit(
         attribution_on=await repo_attribution_on(session, repo_id),
         history=await commit_history(session, repo_id, [row.sha], stamp),
     )
+    if get_identity_presenter().protected:
+        person = present_observation(
+            (await owner_data(session, repo_id)).resolve, row.author_name, row.author_email
+        )
+        response.author_name = person.name if person else ""
+        response.author_email = person.email or "" if person else ""
+    return response
 
 
 @router.get("/{repo_id}/git-metadata", response_model=GitMetadataResponse)
@@ -693,6 +734,8 @@ async def get_git_metadata(
     response = GitMetadataResponse.from_orm(
         meta, attribution_on=await repo_attribution_on(session, repo_id)
     )
+    if get_identity_presenter().protected:
+        response = project_git_metadata(response, (await owner_data(session, repo_id)).resolve)
     response.test_gap = await _check_test_gap(session, repo_id, file_path)
     return response
 
@@ -731,7 +774,12 @@ async def get_hotspots(
     row's ``rank`` is its place by score in the scope, whatever the sort.
     """
     listing = await list_hotspots(session, repo_id, query)
-    items = [_hotspot_from_row(r).model_copy(update={"rank": rank}) for r, rank in listing.rows]
+    resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
+    items = [
+        _hotspot_from_row(r, resolve).model_copy(update={"rank": rank}) for r, rank in listing.rows
+    ]
     end = query.offset + query.limit
     next_offset = end if end < listing.total else None
     return HotspotPage(
@@ -759,12 +807,29 @@ async def get_ownership(
 
     result = await session.execute(select(GitMetadata).where(crud.code_file_rows(repo_id)))
     all_meta = result.scalars().all()
+    presenter = get_identity_presenter()
+    protected_resolve = (
+        (await owner_data(session, repo_id)).resolve if presenter.protected else None
+    )
 
     if granularity == "file":
         entries = [
             OwnershipEntry(
                 module_path=m.file_path,
-                primary_owner=m.primary_owner_name,
+                primary_owner=(
+                    (person.name if person else None)
+                    if protected_resolve
+                    and (
+                        person := present_observation(
+                            protected_resolve, m.primary_owner_name, m.primary_owner_email
+                        )
+                    )
+                    else (
+                        present_observation(None, m.primary_owner_name, None).name
+                        if presenter.protected and m.primary_owner_name
+                        else m.primary_owner_name
+                    )
+                ),
                 owner_pct=m.primary_owner_commit_pct,
                 file_count=1,
                 is_silo=(m.primary_owner_commit_pct or 0) > 0.8,
@@ -786,7 +851,18 @@ async def get_ownership(
             )
             if owners:
                 top_key = max(owners, key=owners.__getitem__)
-                top_owner = resolve.display_name(top_key)
+                if protected_resolve:
+                    first = next(
+                        f
+                        for f in files
+                        if resolve(f.primary_owner_name, f.primary_owner_email) == top_key
+                    )
+                    person = present_observation(
+                        protected_resolve, first.primary_owner_name, first.primary_owner_email
+                    )
+                    top_owner = person.name if person else None
+                else:
+                    top_owner = resolve.display_name(top_key)
                 owner_pct = owners[top_key] / len(files)
             else:
                 top_owner = None
@@ -942,6 +1018,9 @@ async def get_git_summary(
 
     # One person is one owner, however many names and emails they commit under.
     resolve = people_resolver(all_meta)
+    protected_resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
     owners = Counter(
         resolve(m.primary_owner_name, m.primary_owner_email)
         for m in all_meta
@@ -950,8 +1029,28 @@ async def get_git_summary(
     total = len(all_meta) or 1
     top_owners = sorted(
         [
-            {"name": resolve.display_name(k), "file_count": v, "pct": v / total}
+            {
+                "name": (
+                    person.name
+                    if protected_resolve
+                    and (
+                        person := present_observation(
+                            protected_resolve, m.primary_owner_name, m.primary_owner_email
+                        )
+                    )
+                    else ""
+                    if protected_resolve
+                    else resolve.display_name(k)
+                ),
+                "file_count": v,
+                "pct": v / total,
+            }
             for k, v in owners.items()
+            for m in [
+                next(
+                    m for m in all_meta if resolve(m.primary_owner_name, m.primary_owner_email) == k
+                )
+            ]
         ],
         key=lambda x: x["file_count"],
         reverse=True,

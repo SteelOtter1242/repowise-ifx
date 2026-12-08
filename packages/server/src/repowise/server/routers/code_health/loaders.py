@@ -9,10 +9,12 @@ from repowise.core.analysis.health.signals import FileSignals, file_signals
 from repowise.core.exclusion import build_exclude_spec
 from repowise.core.ingestion.models import FILE_DEPENDENCY_EDGE_TYPES
 from repowise.core.persistence import crud
-from repowise.core.persistence.models import WikiSymbol
+from repowise.core.persistence.models import GitMetadata, WikiSymbol
 
 
-async def _load_file_signals(session: AsyncSession, repo_id: str, file_path: str) -> FileSignals:
+async def _load_file_signals(
+    session: AsyncSession, repo_id: str, file_path: str
+) -> tuple[FileSignals, GitMetadata | None]:
     """Join git metadata + graph degree for one file (read-only, no recompute).
 
     Degree is read only when the file is a graph node so topology stays "no
@@ -34,7 +36,7 @@ async def _load_file_signals(session: AsyncSession, repo_id: str, file_path: str
         if node is not None
         else None
     )
-    return file_signals(git_meta, degrees)
+    return file_signals(git_meta, degrees), git_meta
 
 
 async def _attach_symbol_ids(

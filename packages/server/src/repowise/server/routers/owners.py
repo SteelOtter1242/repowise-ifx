@@ -12,6 +12,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.schemas import (
     KnowledgeMatrixResponse,
@@ -47,10 +48,11 @@ router = APIRouter(
 
 
 def _to_list_entry(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerListEntry:
+    identity = get_identity_presenter().present(acc.key, acc.name, acc.email, acc.kind)
     return OwnerListEntry(
-        key=acc.key,
-        name=acc.name,
-        email=acc.email,
+        key=identity.key,
+        name=identity.name,
+        email=identity.email,
         kind=acc.kind,
         files_owned=acc.files_owned,
         hotspots_owned=acc.hotspots_owned,
@@ -65,6 +67,8 @@ def _to_list_entry(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> Own
 
 
 def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerProfileResponse:
+    presenter = get_identity_presenter()
+    identity = presenter.present(acc.key, acc.name, acc.email, acc.kind)
     shares = module_share(acc, module_totals)
 
     modules = [
@@ -109,21 +113,35 @@ def _to_profile(acc: _OwnerAccumulator, module_totals: dict[str, int]) -> OwnerP
     total_touched = max(len(acc.files_touched), 1)
     for other_key, shared in acc.coauthor_shared.most_common(25):
         name, email = acc.coauthor_meta.get(other_key, (other_key, None))
+        coauthor = presenter.present(other_key, name, email)
         co_authors.append(
             OwnerCoAuthor(
-                name=name,
-                email=email,
+                **({"key": coauthor.key} if presenter.protected else {}),
+                name=coauthor.name,
+                email=coauthor.email,
                 shared_files=shared,
                 co_change_strength=shared / total_touched,
             )
         )
 
     return OwnerProfileResponse(
-        key=acc.key,
-        name=acc.name,
-        email=acc.email,
+        key=identity.key,
+        name=identity.name,
+        email=identity.email,
         kind=acc.kind,
-        aliases=OwnerAliases(names=acc.alias_names, emails=acc.alias_emails),
+        aliases=OwnerAliases(
+            names=(
+                [identity.name for _ in acc.alias_names] if presenter.protected else acc.alias_names
+            ),
+            emails=(
+                [
+                    presenter.present(acc.key, acc.name, email, acc.kind).email or ""
+                    for email in acc.alias_emails
+                ]
+                if presenter.protected
+                else acc.alias_emails
+            ),
+        ),
         files_owned=acc.files_owned,
         hotspots_owned=acc.hotspots_owned,
         silo_modules=silo_modules(acc, module_totals),
@@ -168,19 +186,26 @@ async def list_owners(
     """Directory of contributors with rollup stats — engineering-leader view."""
 
     accs, module_totals = await aggregate_owners(session, repo_id)
-    entries = [
-        _to_list_entry(a, module_totals)
-        for a in accs.values()
-        if a.key and (kind is None or a.kind == kind)
-    ]
-
-    if q:
-        needle = q.lower()
-        entries = [
-            e
-            for e in entries
-            if needle in e.name.lower() or (e.email and needle in e.email.lower())
-        ]
+    entries = []
+    needle = q.lower()
+    for acc in accs.values():
+        if not acc.key or (kind is not None and acc.kind != kind):
+            continue
+        entry = _to_list_entry(acc, module_totals)
+        if q and not any(
+            needle in value.lower()
+            for value in (
+                entry.name,
+                entry.email,
+                acc.name,
+                acc.email,
+                *acc.alias_names,
+                *acc.alias_emails,
+            )
+            if value
+        ):
+            continue
+        entries.append(entry)
 
     sort_key = {
         "files_owned": lambda e: e.files_owned,
@@ -208,21 +233,59 @@ async def get_owners_summary(
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Truck factor, single-owner files, silos, concentration and activity, people only."""
-    return await owner_summary(session, repo_id)
+    summary = await owner_summary(session, repo_id)
+    presenter = get_identity_presenter()
+    if not presenter.protected:
+        return summary
+
+    def person(entry: dict) -> dict:
+        identity = presenter.present(entry["key"], entry["name"], None)
+        return {**entry, "key": identity.key, "name": identity.name}
+
+    return {
+        **summary,
+        "concentration": {
+            **summary["concentration"],
+            "owners": [person(entry) for entry in summary["concentration"]["owners"]],
+        },
+        "silo_modules": [
+            {**entry, "owner": person(entry["owner"])} for entry in summary["silo_modules"]
+        ],
+        "quiet_owners": [person(entry) for entry in summary["quiet_owners"]],
+    }
 
 
-@router.get("/{repo_id}/owners/knowledge-matrix", response_model=KnowledgeMatrixResponse)
+@router.get(
+    "/{repo_id}/owners/knowledge-matrix",
+    response_model=KnowledgeMatrixResponse,
+    response_model_exclude_unset=True,
+)
 async def get_knowledge_matrix(
     repo_id: str,
     session: AsyncSession = Depends(get_db_session),
 ) -> dict:
     """Every code file's top authors and risk facts, for client-side off-boarding."""
-    return await knowledge_matrix(session, repo_id)
+    matrix = await knowledge_matrix(session, repo_id)
+    presenter = get_identity_presenter()
+    if not presenter.protected:
+        return matrix
+    authors = []
+    for entry in matrix["authors"]:
+        identity = presenter.present(entry["key"], entry["name"], entry["email"])
+        authors.append(
+            {**entry, "key": identity.key, "name": identity.name, "email": identity.email}
+        )
+    return {
+        **matrix,
+        "authors": authors,
+        "identity_presentation": presenter.provenance.to_dict(),
+    }
 
 
 @router.get(
     "/{repo_id}/owners/{owner_key:path}",
     response_model=OwnerProfileResponse,
+    response_model_exclude_unset=True,
 )
 async def get_owner(
     repo_id: str,
@@ -238,6 +301,17 @@ async def get_owner(
 
     key = unquote(owner_key).strip().lower() if "@" in owner_key else unquote(owner_key)
     accs, module_totals = await aggregate_owners(session, repo_id)
+    presenter = get_identity_presenter()
+    if presenter.protected:
+        if key in accs:
+            return _to_profile(accs[key], module_totals)
+        for candidate in accs.values():
+            identity = presenter.present(
+                candidate.key, candidate.name, candidate.email, candidate.kind
+            )
+            if key in {identity.key, identity.email, identity.name, f"name:{identity.name}"}:
+                return _to_profile(candidate, module_totals)
+        raise HTTPException(status_code=404, detail="Owner not found")
     acc = accs.get(key)
     if acc is None:
         # Last-ditch fallback: case-insensitive lookup by name.

@@ -310,7 +310,9 @@ async def _global_hotspots(
     all_hotspots = filter_rows_by_attr(list(res.scalars().all()), "file_path", exclude_spec)
     target_set = set(targets)
     return [
-        _hotspot_entry(h, as_of_ts=as_of_ts) for h in all_hotspots if h.file_path not in target_set
+        _hotspot_entry(h, as_of_ts=as_of_ts)
+        for h in all_hotspots
+        if h.file_path not in target_set
     ]
 
 
@@ -384,7 +386,11 @@ async def _gather_evidence(
         global_hotspots = []
         if "hotspots" in include_set:
             global_hotspots = await _global_hotspots(
-                session, repo_id, targets, exclude_spec, as_of_ts=as_of_ts
+                session,
+                repo_id,
+                targets,
+                exclude_spec,
+                as_of_ts=as_of_ts,
             )
         pr_blast_radius = None
         # Only the PR directive reads this, and only for affected file paths.

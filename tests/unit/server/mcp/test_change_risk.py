@@ -9,6 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.unit.server.test_owners_presentation import identity_policy  # noqa: F401
+
 
 def _git(args: list[str], cwd: Path) -> None:
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
@@ -1219,6 +1221,19 @@ def _per_commit_repo(tmp_path, monkeypatch, commits: int):
 
     monkeypatch.setattr(module, "_resolve_repo_context", _context)
     return repo, module
+
+
+async def test_pseudonymized_mode_preserves_per_commit_subject(
+    tmp_path, monkeypatch, identity_policy  # noqa: F811
+):
+    repo, module = _per_commit_repo(tmp_path, monkeypatch, 0)
+    _commit(repo, {"src/a.py": "x = 1\n"}, "Fix for Fixture Person <person@example.com>")
+
+    result = await module.get_change_risk("HEAD~1..HEAD", baseline=0, per_commit=True)
+
+    assert len(result["commits"]) == 1
+    assert result["commits"][0]["lines"] == "+1 -0"
+    assert result["commits"][0]["subject"] == "Fix for Fixture Person <person@example.com>"
 
 
 @pytest.mark.asyncio

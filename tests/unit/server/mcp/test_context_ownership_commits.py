@@ -13,6 +13,7 @@ import json
 import pytest
 from sqlalchemy import update
 
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.ingestion.git_indexer.file_history import _add_ownership, _Authors
 from repowise.core.ingestion.git_indexer.records import _CommitRec
 from repowise.core.persistence.models import GitMetadata
@@ -61,6 +62,49 @@ async def test_blame_owner_top_committer_and_recent_owner_all_differ(setup_mcp, 
     assert ownership["primary_owner"] == "Nick"
     assert ownership["recent_owner"] == "Sam"
     assert ownership["commits"] == {"all_time": "Andrew 35 of 90", "last_90d": "Sam 10 of 15"}
+
+
+async def test_pseudonymized_mode_preserves_mcp_ownership_details(
+    setup_mcp, factory, tmp_path, monkeypatch
+) -> None:
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        ownership = await _ownership(
+            factory,
+            primary_owner_name="Nick",
+            primary_owner_email="nick@example.invalid",
+            recent_owner_name="Sam",
+            top_authors_json=json.dumps(
+                [
+                    {**_author("Nick", 29, 3), "email": "nick@example.invalid"},
+                    {**_author("Sam", 19, 5), "email": "sam@example.invalid"},
+                ]
+            ),
+        )
+        assert ownership["primary_owner"] == "Nick"
+        assert ownership["recent_owner"] == "Sam"
+        assert ownership["commits"] == {
+            "all_time": "Nick 29 of 48",
+            "last_90d": "Sam 5 of 8",
+        }
+        from repowise.server.mcp_server import get_context, get_overview
+
+        result = await get_context(["src/auth"], include=["ownership"], compact=False)
+        directory = result["targets"]["src/auth"]["ownership"]
+        assert any(row["name"] == "Nick" for row in directory["owners_by_files"])
+
+        overview = await get_overview(include=["ownership"])
+        knowledge_map = overview["knowledge_map"]
+        assert any(row["name"] == "Nick" for row in knowledge_map["top_owners"])
+    finally:
+        get_identity_presenter.cache_clear()
 
 
 def test_quiet_file_says_no_recent_commits() -> None:

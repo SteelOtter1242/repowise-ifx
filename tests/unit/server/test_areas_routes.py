@@ -116,6 +116,50 @@ async def test_detail_and_unknown_areas(app, client):
     assert (await client.get("/api/repos/no-such-repo/areas/tree")).status_code == 404
 
 
+async def test_area_owner_labels_are_presented_without_mutating_rollups(app, client, tmp_path, monkeypatch):
+    from repowise.core.identity_presentation import get_identity_presenter
+
+    repo_id = await _seed(app, client)
+    tree_url = f"/api/repos/{repo_id}/areas/tree"
+    detail_url = f"/api/repos/{repo_id}/areas/src/core"
+    raw_tree = (await client.get(tree_url, params={"depth": 2})).json()
+    raw_detail = (await client.get(detail_url)).json()
+    raw_owner = raw_detail["area"]["primary_owner"]
+    assert raw_owner["name"] == "Alice"
+
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        expected = get_identity_presenter().present(
+            raw_owner["key"], raw_owner["name"], None, raw_owner["kind"]
+        )
+        tree = (await client.get(tree_url, params={"depth": 2})).json()
+        detail = (await client.get(detail_url)).json()
+        core = next(node for node in tree["nodes"] if node["path"] == "src/core")
+        raw_core = next(node for node in raw_tree["nodes"] if node["path"] == "src/core")
+        for owner in (tree["root"]["primary_owner"], core["primary_owner"],
+                      detail["area"]["primary_owner"], detail["owners"]["top"][0]):
+            assert owner["key"] == expected.key
+            assert owner["name"] == expected.name
+            assert owner["kind"] == raw_owner["kind"]
+        assert detail["owners"]["top"][0]["files"] == raw_detail["owners"]["top"][0]["files"]
+        assert detail["owners"]["top"][0]["share"] == raw_detail["owners"]["top"][0]["share"]
+        assert core["file_count"] == raw_core["file_count"]
+        assert detail["area"]["name"] == raw_detail["area"]["name"]
+        monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "raw")
+        get_identity_presenter.cache_clear()
+        assert (await client.get(tree_url, params={"depth": 2})).json() == raw_tree
+        assert (await client.get(detail_url)).json() == raw_detail
+    finally:
+        get_identity_presenter.cache_clear()
+
+
 async def test_map_narrows_to_the_area_and_counts_it(app, client):
     repo_id = await _seed(app, client)
     feed = (

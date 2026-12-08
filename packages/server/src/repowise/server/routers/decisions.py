@@ -64,8 +64,8 @@ def _attach_signature(item: DecisionRecordResponse, signature) -> None:
     """Copy who signed onto a response row. A candidate is left null."""
     if signature is None:
         return
-    item.accepter = signature.accepter or signature.artifact
     item.accepter_kind = signature.kind
+    item.accepter = signature.accepter or signature.artifact
     item.accepter_session = signature.session
 
 

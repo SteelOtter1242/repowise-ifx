@@ -41,6 +41,7 @@ class NodeSignals:
         "has_doc",
         "is_dead",
         "is_hotspot",
+        "presented_primary_owner",
         "primary_owner",
         "shown_hotspot",
     )
@@ -55,6 +56,7 @@ class NodeSignals:
         self.dead_confidence: float | None = None
         self.has_decision: bool = False
         self.primary_owner: str | None = None
+        self.presented_primary_owner: str | None = None
         self.has_doc: bool = False
 
 
@@ -98,12 +100,24 @@ async def collect_node_signals(
     )
     if node_ids is not None:
         git_q = git_q.where(g.file_path.in_(node_ids))
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.services.identity_presentation import present_observation
+    from repowise.server.services.owner_profile import owner_data
+
+    resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
     for gm, code_origin, is_test in (await session.execute(git_q)).all():
         s = _entry(gm.file_path)
         s.is_hotspot = bool(gm.is_hotspot)
         s.shown_hotspot = counts_as_hotspot(gm.is_hotspot, code_origin, is_test)
         s.churn_percentile = gm.churn_percentile
         s.primary_owner = gm.primary_owner_name
+        if resolve:
+            person = present_observation(resolve, gm.primary_owner_name, gm.primary_owner_email)
+            s.presented_primary_owner = person.name if person else None
+        else:
+            s.presented_primary_owner = gm.primary_owner_name
 
     # Dead-code findings (only open, unreachable_file)
     dead_q = select(DeadCodeFinding).where(
@@ -169,6 +183,8 @@ def node_to_response(
     The 16 shared fields are filled identically for every node response shape;
     *extra* carries the per-shape fields (``confidence_group``, ``commit_count``).
     """
+    from repowise.core.identity_presentation import get_identity_presenter
+
     return response_cls(
         node_id=n.node_id,
         node_type=n.node_type,
@@ -185,7 +201,9 @@ def node_to_response(
         is_dead=sig.is_dead,
         dead_confidence=sig.dead_confidence,
         has_decision=sig.has_decision,
-        primary_owner=sig.primary_owner,
+        primary_owner=(
+            sig.presented_primary_owner if get_identity_presenter().protected else sig.primary_owner
+        ),
         **extra,
     )
 

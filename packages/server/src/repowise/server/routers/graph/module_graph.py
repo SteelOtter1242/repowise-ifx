@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.exclusion import build_exclude_spec, node_is_excluded
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.ingestion.models import NON_CODE_EDGE_TYPES
 from repowise.core.persistence.crud import indexed_file
 from repowise.core.persistence.models import GraphEdge, GraphNode, Page, Repository
@@ -105,6 +106,16 @@ async def module_graph(
             if sig.primary_owner:
                 owner_tally[sig.primary_owner] = owner_tally.get(sig.primary_owner, 0) + 1
         primary_owner = max(owner_tally, key=owner_tally.get) if owner_tally else None
+        if primary_owner and get_identity_presenter().protected:
+            from repowise.server.services.identity_presentation import present_observation
+
+            labels = {
+                signals[n.node_id].presented_primary_owner
+                for n in module_file_nodes
+                if n.node_id in signals and signals[n.node_id].primary_owner == primary_owner
+            }
+            person = present_observation(None, primary_owner, None)
+            primary_owner = next(iter(labels)) if len(labels) == 1 else person.name
 
         for n in module_file_nodes:
             node_to_module[n.node_id] = module_id

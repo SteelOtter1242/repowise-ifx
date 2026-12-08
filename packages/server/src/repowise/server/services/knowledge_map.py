@@ -13,8 +13,11 @@ from repowise.core.analysis.knowledge_map import (
     onboarding_targets,
     rank_silos,
 )
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence.crud import code_file_rows
 from repowise.core.persistence.models import GitMetadata, GraphNode, HealthFileMetric, Page
+from repowise.server.services.identity_presentation import present_observation
+from repowise.server.services.owner_profile import owner_data
 
 
 async def compute_knowledge_silos(session: AsyncSession, repo_id: str) -> list[dict[str, Any]]:
@@ -40,12 +43,16 @@ async def compute_knowledge_silos(session: AsyncSession, repo_id: str) -> list[d
             GitMetadata.primary_owner_commit_pct > SILO_OWNER_PCT,
         )
     )
-    return rank_silos(rows)
+    silos = rank_silos(rows)
+    if get_identity_presenter().protected:
+        resolve = (await owner_data(session, repo_id)).resolve
+        for silo in silos:
+            person = present_observation(resolve, None, silo["owner_email"])
+            silo["owner_email"] = person.email if person else ""
+    return silos
 
 
-async def compute_onboarding_targets(
-    session: AsyncSession, repo_id: str
-) -> list[dict[str, Any]]:
+async def compute_onboarding_targets(session: AsyncSession, repo_id: str) -> list[dict[str, Any]]:
     """High-centrality files carrying the least documentation.
 
     Its own function because two callers want exactly this and nothing else
@@ -116,9 +123,7 @@ async def compute_onboarding_targets(
     exact_words: dict[str, int] = {}
     if documented:
         word_rows = await session.execute(
-            select(Page.target_path, Page.content).where(
-                *written, Page.target_path.in_(documented)
-            )
+            select(Page.target_path, Page.content).where(*written, Page.target_path.in_(documented))
         )
         exact_words = {path: len((content or "").split()) for path, content in word_rows}
 
@@ -187,6 +192,16 @@ async def compute_knowledge_map(session: AsyncSession, repo_id: str) -> dict[str
         for file_path, owner_email, _owner_name, pct in all_git
         if (pct or 0.0) > SILO_OWNER_PCT
     ]
+
+    if get_identity_presenter().protected:
+        resolve = (await owner_data(session, repo_id)).resolve
+        for owner in top_owners:
+            person = present_observation(resolve, owner["name"], owner["email"])
+            if person:
+                owner["name"], owner["email"] = person.name, person.email
+        for silo in knowledge_silos:
+            person = present_observation(resolve, None, silo["owner_email"])
+            silo["owner_email"] = person.email if person else ""
 
     return {
         "top_owners": top_owners,

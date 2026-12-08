@@ -10,6 +10,33 @@ _s = factory(AREA)
 _e = factory(AREA, scope="env")
 
 SETTINGS: tuple[Setting, ...] = (
+    _e(
+        "REPOWISE_IDENTITY_MODE",
+        "str",
+        "raw",
+        "Presentation mode for contributor labels in assessment reports and UI responses.",
+        choices=("raw", "pseudonymized"),
+        on_invalid="error",
+    ),
+    _e(
+        "REPOWISE_IDENTITY_SCOPE",
+        "str",
+        "",
+        "Stable logical workspace scope for contributor pseudonyms; shared across member repositories.",
+    ),
+    _e(
+        "REPOWISE_IDENTITY_KEY_VERSION",
+        "str",
+        "",
+        "Non-secret version label for the contributor presentation key; restart after rotation.",
+    ),
+    _e(
+        "REPOWISE_IDENTITY_KEY_FILE",
+        "str",
+        "",
+        "Owner-only file containing at least 32 random bytes for contributor output HMAC.",
+        secret=True,
+    ),
     _s(
         "managed_checkout",
         "bool",

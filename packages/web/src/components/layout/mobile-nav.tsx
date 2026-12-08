@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Circle,
   ListChecks,
+  ShieldCheck,
 } from "lucide-react";
 import { Button } from "@repowise-dev/ui/ui/button";
 import { MiddleTruncate } from "@repowise-dev/ui/shared/middle-truncate";
@@ -34,12 +35,15 @@ import type { RepoResponse, WorkspaceResponse } from "@/lib/api/types";
 interface MobileNavProps {
   repos?: RepoResponse[];
   workspace?: WorkspaceResponse | null;
+  identityProtected?: boolean;
 }
 
-export function MobileNav({ repos = [], workspace }: MobileNavProps) {
+export function MobileNav({ repos = [], workspace, identityProtected }: MobileNavProps) {
   const t = useTranslations("nav");
   const ts = useTranslations("shell");
   const isWorkspace = workspace?.is_workspace ?? false;
+  const isIdentityProtected =
+    identityProtected ?? (workspace?.identity_mode != null && workspace.identity_mode !== "raw");
   const isNew = useIsNewSurface();
   const [open, setOpen] = React.useState(false);
   const pathname = usePathname();
@@ -93,6 +97,16 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
         <span className="text-base font-semibold text-[var(--color-text-primary)] tracking-tight truncate">
           repowise
         </span>
+        {isIdentityProtected && (
+          <span
+            role="img"
+            aria-label={ts("identityProtected")}
+            title={ts("identityProtectedTooltip")}
+            className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
+          >
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+          </span>
+        )}
       </div>
       <Button
         variant="ghost"
@@ -110,7 +124,19 @@ export function MobileNav({ repos = [], workspace }: MobileNavProps) {
         <SheetContent side="left" className="w-72 p-0">
           <SheetHeader className="border-b border-[var(--color-border-default)] h-14 flex-row items-center gap-3 py-0 px-4">
             <BrandLogo size={28} />
-            <SheetTitle className="text-base">repowise</SheetTitle>
+            <div className="flex items-center gap-1.5 min-w-0">
+              <SheetTitle className="text-base">repowise</SheetTitle>
+              {isIdentityProtected && (
+                <span
+                  role="img"
+                  aria-label={ts("identityProtected")}
+                  title={ts("identityProtectedTooltip")}
+                  className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
+                >
+                  <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+                </span>
+              )}
+            </div>
           </SheetHeader>
 
           <ScrollArea className="flex-1">

@@ -88,3 +88,30 @@ describe("Setup entry in the mobile nav", () => {
     expect(mocks.getRepoSetup).not.toHaveBeenCalled();
   });
 });
+
+describe("Assessment label pseudonymization indicator", () => {
+  it("shows the indicator after the repowise title only in pseudonymized mode", () => {
+    const rawView = wrap(<Sidebar repos={[repo("indexed")]} />);
+    expect(screen.queryByRole("img", { name: "Assessment labels pseudonymized" })).toBeNull();
+    rawView.unmount();
+
+    wrap(
+      <Sidebar
+        repos={[repo("indexed")]}
+        workspace={{ is_workspace: false, identity_mode: "pseudonymized" } as never}
+      />,
+    );
+    expect(screen.getByRole("img", { name: "Assessment labels pseudonymized" })).toBeTruthy();
+
+    // Remains visible when collapsed
+    fireEvent.click(screen.getByRole("button", { name: /collapse/i }));
+    expect(screen.getByRole("img", { name: "Assessment labels pseudonymized" })).toBeTruthy();
+  });
+
+  it("shows the indicator in the mobile nav when identity mode is pseudonymized", () => {
+    wrap(<MobileNav repos={[repo("indexed")]} identityProtected />);
+    expect(
+      screen.getAllByRole("img", { name: "Assessment labels pseudonymized" }).length,
+    ).toBeGreaterThan(0);
+  });
+});

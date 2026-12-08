@@ -14,6 +14,10 @@ from repowise.core.analysis.health.scoring import unclamped_score
 from repowise.core.analysis.health.signals import FileSignals
 from repowise.core.analysis.health.trends import FileTrend
 from repowise.core.analysis.health.worth import LOW_PRIORITY_LABEL
+from repowise.core.author_identity import IdentityResolver
+from repowise.core.identity_presentation import get_identity_presenter
+from repowise.core.persistence.models import GitMetadata
+from repowise.server.services.identity_presentation import present_observation
 
 
 def _finding_to_dict(f: Any, lower_priority: str | None = None) -> dict:
@@ -155,10 +159,27 @@ def _file_trend_to_dict(t: FileTrend) -> dict:
     }
 
 
-def _file_signals_to_dict(s: FileSignals) -> dict:
+def _file_signals_to_dict(
+    s: FileSignals, git_meta: GitMetadata | None = None, resolve: IdentityResolver | None = None
+) -> dict:
     """Wire shape for ``FileSignals`` (types/health.ts). Each value is null
     when its source row is absent so the UI shows "no signal", never a
     misleading zero. ``change_entropy_pct`` is 0-100 (the column is 0-1)."""
+    primary_owner = s.primary_owner_name
+    recent_owner = s.recent_owner_name
+    if get_identity_presenter().protected:
+        person = (
+            present_observation(
+                resolve,
+                git_meta.primary_owner_name,
+                git_meta.primary_owner_email,
+            )
+            if git_meta is not None
+            else present_observation(None, s.primary_owner_name, None)
+        )
+        primary_owner = person.name if person and s.primary_owner_name else s.primary_owner_name
+        recent_person = present_observation(resolve, s.recent_owner_name, None)
+        recent_owner = recent_person.name if recent_person else s.recent_owner_name
     return {
         "prior_defect_count": s.prior_defect_count,
         "change_entropy_pct": s.change_entropy_pct,
@@ -167,9 +188,9 @@ def _file_signals_to_dict(s: FileSignals) -> dict:
         "commit_count_90d": s.commit_count_90d,
         "age_days": s.age_days,
         "history": s.history,
-        "primary_owner_name": s.primary_owner_name,
+        "primary_owner_name": primary_owner,
         "primary_owner_commit_pct": s.primary_owner_commit_pct,
-        "recent_owner_name": s.recent_owner_name,
+        "recent_owner_name": recent_owner,
         "recent_owner_commit_pct": s.recent_owner_commit_pct,
         "in_degree": s.in_degree,
         "out_degree": s.out_degree,

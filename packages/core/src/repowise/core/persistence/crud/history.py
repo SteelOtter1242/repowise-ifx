@@ -49,6 +49,7 @@ class CommitFilter:
     kind: str | None = None
     high_shas: frozenset[str] | None = None
     author: str | None = None
+    author_observations: tuple[tuple[str | None, str | None], ...] | None = None
     area: str | None = None
     since: datetime | None = None
     until: datetime | None = None
@@ -95,6 +96,14 @@ def _commit_kind_clause(kind: str | None, high_shas: frozenset[str] | None):
 def author_clause(name_column: Any, email_column: Any, author: str) -> Any:
     """The author email (any case) or exact name is *author*."""
     return or_(func.lower(email_column) == author.strip().lower(), name_column == author.strip())
+
+
+def author_observations_clause(name_column: Any, email_column: Any, observations: tuple) -> Any:
+    """Match exact observed pairs, not unrelated people with the same name."""
+    return or_(
+        False,
+        *(and_(name_column == name, email_column == email) for name, email in observations),
+    )
 
 
 def area_clause(column: Any, area: str) -> Any:
@@ -178,6 +187,11 @@ def commit_filter_clauses(where: CommitFilter | None) -> list[Any]:
         _commit_kind_clause(where.kind, where.high_shas),
         author_clause(GitCommit.author_name, GitCommit.author_email, where.author)
         if where.author
+        else None,
+        author_observations_clause(
+            GitCommit.author_name, GitCommit.author_email, where.author_observations
+        )
+        if where.author_observations is not None
         else None,
         _commit_area_clause(where.area),
         _delta_clause(where.delta, where.stamp) if where.delta else None,

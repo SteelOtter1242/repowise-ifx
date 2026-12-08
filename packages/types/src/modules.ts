@@ -6,6 +6,7 @@
  */
 
 export interface ModuleHealthOwner {
+  key?: string | null;
   name: string;
   email: string | null;
   file_count: number;

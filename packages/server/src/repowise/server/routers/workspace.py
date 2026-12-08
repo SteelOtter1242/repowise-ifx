@@ -103,8 +103,11 @@ async def get_workspace(
     Returns ``is_workspace=false`` with empty data in single-repo mode —
     the web UI uses this for mode detection, so this endpoint never 404s.
     """
+    from repowise.core.identity_presentation import get_identity_presenter
+
+    identity_mode = get_identity_presenter().provenance.mode
     if ws_config is None:
-        return WorkspaceResponse(is_workspace=False)
+        return WorkspaceResponse(is_workspace=False, identity_mode=identity_mode)
 
     ws_root = getattr(request.app.state, "workspace_root", None)
     ws_root_path = Path(ws_root) if ws_root else None
@@ -148,6 +151,7 @@ async def get_workspace(
         default_repo=ws_config.default_repo,
         cross_repo_summary=cross_repo_summary,
         contract_summary=contract_summary,
+        identity_mode=identity_mode,
     )
 
 

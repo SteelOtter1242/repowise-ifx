@@ -76,6 +76,7 @@ class OwnerFileEntry(BaseModel):
 
 
 class OwnerCoAuthor(BaseModel):
+    key: str | None = None
     name: str
     email: str | None
     shared_files: int
@@ -202,9 +203,11 @@ class KnowledgeMatrixResponse(BaseModel):
     authors: list[KnowledgeMatrixAuthor]
     dirs: list[str]  # "" is the repository root
     files: list[KnowledgeMatrixFile]
+    identity_presentation: dict[str, str | int] | None = None
 
 
 class ModuleHealthOwner(BaseModel):
+    key: str | None = None
     name: str
     email: str | None
     file_count: int

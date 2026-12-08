@@ -78,6 +78,7 @@ export default async function RootLayout({
   } catch {
     reposUnavailable = true;
   }
+  const identityProtected = workspace?.identity_mode === "pseudonymized";
 
   return (
     <html
@@ -121,9 +122,14 @@ export default async function RootLayout({
                   repos={repos}
                   workspace={workspace}
                   reposUnavailable={reposUnavailable}
+                  identityProtected={identityProtected}
                 />
                 <div className="flex flex-1 flex-col min-w-0 overflow-hidden print:block print:overflow-visible">
-                  <MobileNav repos={repos} workspace={workspace} />
+                  <MobileNav
+                    repos={repos}
+                    workspace={workspace}
+                    identityProtected={identityProtected}
+                  />
                   {/* A flex column, so anything a route layout stacks above
                       the page (repo breadcrumb, reindex hint, active-job
                       banner) is subtracted from the page's own height rather

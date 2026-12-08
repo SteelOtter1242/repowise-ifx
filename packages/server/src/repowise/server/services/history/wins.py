@@ -18,6 +18,7 @@ from datetime import datetime
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.history import parse_score_map, rising_files
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence import crud
 from repowise.server.schemas.history import (
     WinsFileGain,
@@ -29,6 +30,8 @@ from repowise.server.schemas.history import (
     WinsResponse,
 )
 from repowise.server.services.history.health import current_stamp
+from repowise.server.services.identity_presentation import present_observation
+from repowise.server.services.owner_profile import owner_data
 
 #: Wins the index keeps no history for, so it cannot say they happened.
 UNAVAILABLE = (
@@ -42,6 +45,9 @@ async def _findings_resolved(
     session: AsyncSession, repo_id: str, where: crud.CommitFilter, top: int
 ) -> WinsFindingsResolved:
     rows = await crud.get_resolving_commits(session, repo_id, where)
+    resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
     return WinsFindingsResolved(
         count=sum(n for _, n in rows),
         commits=len(rows),
@@ -49,7 +55,12 @@ async def _findings_resolved(
             WinsResolvingCommit(
                 sha=c.sha,
                 subject=c.subject or "",
-                author_name=c.author_name or "",
+                author_name=(
+                    (person.name if person else "")
+                    if resolve
+                    and (person := present_observation(resolve, c.author_name, c.author_email))
+                    else ("" if resolve else c.author_name or "")
+                ),
                 committed_at=c.committed_at,
                 resolved=n,
             )
@@ -123,9 +134,16 @@ async def build_wins(
     until: datetime | None,
     author: str | None,
     top: int,
+    author_observations: tuple[tuple[str | None, str | None], ...] | None = None,
 ) -> WinsResponse:
     stamp = await current_stamp(session, repo_id)
-    where = crud.CommitFilter(author=author, since=since, until=until, stamp=stamp)
+    where = crud.CommitFilter(
+        author=author if author_observations is None else None,
+        author_observations=author_observations,
+        since=since,
+        until=until,
+        stamp=stamp,
+    )
     touched = await crud.get_touched_paths(session, repo_id, where)
     return WinsResponse(
         since=since,

@@ -12,6 +12,7 @@ from repowise.core.persistence import (
     batch_upsert_graph_edges,
     batch_upsert_graph_nodes,
     bulk_upsert_external_systems,
+    crud,
     link_graph_nodes_to_external_systems,
 )
 
@@ -150,6 +151,98 @@ async def test_structurizr_endpoint_returns_a_model_fragment(
     assert body.startswith("#")
     assert "\nmodel {\n" in body
     assert "container " in body
+
+
+async def test_protected_architecture_and_structurizr_present_owners(client, app, tmp_path, monkeypatch):
+    from repowise.core.identity_presentation import get_identity_presenter
+
+    repo_id = await _seed_two_containers(client, app)
+    async with app.state.session_factory() as session:
+        for path in ("packages/core/parser.py", "packages/core/graph.py"):
+            await crud.upsert_git_metadata(
+                session,
+                repository_id=repo_id,
+                file_path=path,
+                primary_owner_name="Canary Human",
+                primary_owner_email="canary@example.invalid",
+                primary_owner_commit_pct=0.75,
+            )
+        await session.commit()
+    arch_url = f"/api/graph/{repo_id}/architecture-view"
+    dsl_url = f"/api/graph/{repo_id}/c4/structurizr"
+    raw_arch = (await client.get(arch_url)).json()
+    raw_dsl = (await client.get(dsl_url)).text
+    assert any(node["primary_owner"] == "Canary Human" for node in raw_arch["nodes"])
+    assert "Canary Human" in raw_dsl
+
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        expected = get_identity_presenter().present(
+            "canary@example.invalid", "Canary Human", "canary@example.invalid"
+        )
+        architecture = (await client.get(arch_url)).json()
+        dsl = (await client.get(dsl_url)).text
+        node = next(n for n in architecture["nodes"] if n["id"] == "packages/core/parser.py")
+        assert node["primary_owner"] == expected.name
+        assert node["primary_owner_pct"] == 0.75
+        assert expected.name in dsl
+        monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "raw")
+        get_identity_presenter.cache_clear()
+        assert (await client.get(arch_url)).json() == raw_arch
+        assert (await client.get(dsl_url)).text == raw_dsl
+    finally:
+        get_identity_presenter.cache_clear()
+
+
+async def test_architecture_view_presents_ambiguous_name_only_labels(
+    client, app, tmp_path, monkeypatch
+):
+    from repowise.core.identity_presentation import get_identity_presenter
+
+    repo_id = await _seed_two_containers(client, app)
+    async with app.state.session_factory() as session:
+        for path, email in (
+            ("packages/core/parser.py", "first@example.invalid"),
+            ("packages/core/graph.py", "second@example.invalid"),
+        ):
+            await crud.upsert_git_metadata(
+                session,
+                repository_id=repo_id,
+                file_path=path,
+                primary_owner_name="Same Name",
+                primary_owner_email=email,
+                primary_owner_commit_pct=0.75,
+            )
+        await session.commit()
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        architecture = (await client.get(f"/api/graph/{repo_id}/architecture-view")).json()
+        nodes = {node["id"]: node for node in architecture["nodes"]}
+        first = get_identity_presenter().present(
+            "first@example.invalid", "Same Name", "first@example.invalid"
+        )
+        second = get_identity_presenter().present(
+            "second@example.invalid", "Same Name", "second@example.invalid"
+        )
+        assert nodes["packages/core/parser.py"]["primary_owner"] == first.name
+        assert nodes["packages/core/graph.py"]["primary_owner"] == second.name
+        assert first.name != second.name
+    finally:
+        get_identity_presenter.cache_clear()
 
 
 async def test_structurizr_endpoint_standalone_returns_a_workspace(

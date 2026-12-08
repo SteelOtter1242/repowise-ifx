@@ -68,6 +68,7 @@ export interface WorkspaceResponse {
   default_repo: string | null;
   cross_repo_summary: WorkspaceCrossRepoSummary | null;
   contract_summary: WorkspaceContractSummary | null;
+  identity_mode?: string;
 }
 
 export interface WorkspaceContractEntry {

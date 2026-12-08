@@ -1500,6 +1500,65 @@ Keys resolve in order:
 3. **`~/.repowise/provider_config.json`**: keys saved from the web UI
 4. **Interactive prompt** during `init`, saved to `.repowise/.env`
 
+## Contributor output pseudonymization
+
+In `pseudonymized` mode, contributor and owner labels in assessment-oriented
+reports and UI responses use stable HMAC-SHA-256 pseudonyms. This changes
+presentation only: it does not redact prose, titles, evidence, source, paths,
+Git data, technical lookup responses, or GitLab/GitHub links. CLI commands,
+hooks, MCP tools, search, authentication, and saved reports remain available.
+Raw identities can remain in technical lookup and filtering data.
+
+The default identity mode is `raw`. To configure pseudonymous assessment
+labels, provision a key **outside the checkout** and configure the core
+processes that produce those responses with the same trusted environment:
+
+```bash
+# Initial provisioning only: exclusive creation refuses to overwrite an existing key.
+umask 077
+python - <<'PY'
+import os
+import secrets
+from pathlib import Path
+
+directory = Path.home() / ".config" / "repowise"
+directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+with (directory / "identity-v1.key").open("xb") as stream:
+    os.fchmod(stream.fileno(), 0o600)
+    stream.write(secrets.token_bytes(32))
+PY
+
+export REPOWISE_IDENTITY_MODE=pseudonymized
+export REPOWISE_IDENTITY_SCOPE=engineering-workspace
+export REPOWISE_IDENTITY_KEY_VERSION=v1
+export REPOWISE_IDENTITY_KEY_FILE="$HOME/.config/repowise/identity-v1.key"
+```
+
+To turn pseudonymization off, set `REPOWISE_IDENTITY_MODE=raw` (or unset it)
+and restart the process. Changing the setting does not rewrite previously
+generated or downloaded reports.
+
+The file must contain 32–4096 bytes, be a regular file owned by the process
+user, and have no group/other permissions. Symbolic links are rejected;
+protected key loading currently requires POSIX ownership checks. For service
+accounts, provision the file with that account's ownership. Do not copy key
+material into repository/workspace YAML, command arguments, or report evidence.
+Missing or invalid configuration is an error when pseudonymous labels are
+requested; it does not disable unrelated commands or technical interfaces.
+
+Choose a non-sensitive logical scope shared by member repositories, not a
+checkout path. Scope and key-version values are configuration metadata, not
+identity labels.
+Store the key in an approved secret-management/backup system: losing it loses
+the ability to reproduce those pseudonyms. Rotation means provisioning a new
+file and version label, restarting the affected processes, and regenerating
+reports whose labels should use the new key or scope.
+
+This is not access control or a guarantee of anonymity. It changes assessment
+labels only; surrounding evidence and external links may identify the
+contributor. See the
+[presentation contract](../design/identity-output-presenter/spec.md).
+
 ## Environment variables
 
 ### Provider API keys
@@ -1647,6 +1706,10 @@ Each variable sets its [`hooks:`](#the-hooks-block) key for one session.
 <!-- BEGIN GENERATED settings:env-server (python scripts/gen_config_docs.py) -->
 | Variable | Default | Values | What it does |
 |----------|---------|--------|--------------|
+| `REPOWISE_IDENTITY_MODE` | `raw` | `raw`, `pseudonymized` | Presentation policy for contributor labels in assessment/UI responses. Pseudonymized mode requires a key file and scope; restart to change. |
+| `REPOWISE_IDENTITY_SCOPE` | unset |  | Stable logical workspace scope for contributor pseudonyms; shared across member repositories. |
+| `REPOWISE_IDENTITY_KEY_VERSION` | unset |  | Non-secret version label for the contributor presentation key; restart after rotation. |
+| `REPOWISE_IDENTITY_KEY_FILE` | unset |  | Owner-only file containing at least 32 random bytes for contributor output HMAC. |
 | `REPOWISE_API_KEY` | unset |  | Shared secret that protects the API and the MCP HTTP server; needed for requests from other machines. |
 | `REPOWISE_HOST` | `127.0.0.1` |  | Address the servers listen on. 0.0.0.0 without an API key prints a warning. |
 | `REPOWISE_PORT` | `7337` | 1-65535 | Port for the API server. |

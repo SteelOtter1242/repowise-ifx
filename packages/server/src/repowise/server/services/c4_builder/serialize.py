@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.server.schemas import (
     ArchEdgeResponse,
     ArchitectureViewResponse,
@@ -28,6 +29,10 @@ from repowise.server.services.c4_builder.models import (
     ArchTourStep,
     ExternalSystemView,
 )
+from repowise.server.services.identity_presentation import (
+    present_observation,
+)
+from repowise.server.services.owner_profile import owner_data
 
 
 def external_system_response(e: ExternalSystemView) -> C4ExternalSystemResponse:
@@ -144,4 +149,18 @@ async def build_architecture_view_response(
     precomputation.
     """
     view = await build_architecture_view(session, repo_id, include_symbols=include_symbols)
-    return architecture_view_response(view)
+    response = architecture_view_response(view)
+    if get_identity_presenter().protected:
+        data = await owner_data(session, repo_id)
+        by_path = {row["file_path"]: row for row in data.git_rows}
+        for node in response.nodes:
+            row = by_path.get(node.file_path or node.id)
+            if not node.primary_owner:
+                continue
+            person = present_observation(
+                data.resolve if row else None,
+                row["primary_owner_name"] if row else node.primary_owner,
+                row["primary_owner_email"] if row else None,
+            )
+            node.primary_owner = person.name if person else None
+    return response

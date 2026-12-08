@@ -7,11 +7,13 @@ from datetime import UTC, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence import crud
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.routers._history_filters import utc
 from repowise.server.schemas.history import WinsResponse
 from repowise.server.services.history.wins import build_wins
+from repowise.server.services.identity_presentation import author_observations
 
 router = APIRouter(
     prefix="/api/repos",
@@ -40,6 +42,17 @@ async def get_wins(
     if await crud.get_repository(session, repo_id) is None:
         raise HTTPException(status_code=404, detail="Repository not found")
     since = utc(since) or datetime.now(UTC) - timedelta(days=DEFAULT_WINDOW_DAYS)
+    observations = (
+        await author_observations(session, repo_id, author)
+        if get_identity_presenter().protected
+        else None
+    )
     return await build_wins(
-        session, repo_id, since=since, until=utc(until), author=author, top=top
+        session,
+        repo_id,
+        since=since,
+        until=utc(until),
+        author=author,
+        top=top,
+        author_observations=observations,
     )

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from repowise.core.analysis.areas import ROOT_AREA, normalize_area
+from repowise.core.identity_presentation import IdentityPresenter, get_identity_presenter
 from repowise.core.persistence import crud
 from repowise.server.deps import get_db_session, verify_api_key
 from repowise.server.routers.held_origins import HOLD_QUERY, INCLUDE_QUERY
@@ -40,6 +41,17 @@ def _no_area(area: str) -> HTTPException:
     return HTTPException(status_code=404, detail=f"No scored files under area '{area}'")
 
 
+def _present_owner(owner: dict[str, Any] | None, presenter: IdentityPresenter) -> dict[str, Any] | None:
+    if owner is None:
+        return None
+    identity = presenter.present(owner["key"], owner["name"], None, owner["kind"])
+    return {**owner, "key": identity.key, "name": identity.name}
+
+
+def _present_node(node: dict[str, Any], presenter: IdentityPresenter) -> dict[str, Any]:
+    return {**node, "primary_owner": _present_owner(node["primary_owner"], presenter)}
+
+
 # Registered before the detail route, which would otherwise read "tree" as a path.
 # Ceiling: a top-level directory named ``tree`` is reachable only through
 # ``/areas/tree?root=tree``; a detail alias would lift it if a repo needs one.
@@ -64,6 +76,13 @@ async def get_area_tree(
     payload = area_tree_payload(model, area, depth)
     if payload is None:
         raise _no_area(area)
+    presenter = get_identity_presenter()
+    if presenter.protected:
+        return {
+            **payload,
+            "root": _present_node(payload["root"], presenter),
+            "nodes": [_present_node(node, presenter) for node in payload["nodes"]],
+        }
     return payload
 
 
@@ -83,4 +102,14 @@ async def get_area_detail(
     payload = await area_detail_payload(session, repo_id, model, area)
     if payload is None:
         raise _no_area(area)
+    presenter = get_identity_presenter()
+    if presenter.protected:
+        return {
+            **payload,
+            "area": _present_node(payload["area"], presenter),
+            "owners": {
+                **payload["owners"],
+                "top": [_present_owner(owner, presenter) for owner in payload["owners"]["top"]],
+            },
+        }
     return payload

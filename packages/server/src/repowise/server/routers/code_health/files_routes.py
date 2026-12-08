@@ -207,6 +207,13 @@ async def file_score_breakdown(
     snapshots = await crud.list_health_snapshots(
         session, repo_id, limit=crud.FILE_TREND_SNAPSHOT_WINDOW
     )
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.services.owner_profile import owner_data
+
+    signals, git_meta = await _load_file_signals(session, repo_id, file_path)
+    resolve = (
+        (await owner_data(session, repo_id)).resolve if get_identity_presenter().protected else None
+    )
     return {
         "file_path": file_path,
         "metric": _metric_to_dict(metric, _primary_and_magnitude(scored)) if metric else None,
@@ -215,5 +222,5 @@ async def file_score_breakdown(
         "gated": gated,
         "suggestions": {b: _suggestion_for(b) for b in {f.biomarker_type for f in findings}},
         "trend": _file_trend_to_dict(file_trend(snapshots, file_path)),
-        "signals": _file_signals_to_dict(await _load_file_signals(session, repo_id, file_path)),
+        "signals": _file_signals_to_dict(signals, git_meta, resolve),
     }

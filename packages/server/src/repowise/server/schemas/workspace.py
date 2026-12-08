@@ -74,6 +74,7 @@ class WorkspaceResponse(BaseModel):
     default_repo: str | None = None
     cross_repo_summary: WorkspaceCrossRepoSummary | None = None
     contract_summary: WorkspaceContractSummary | None = None
+    identity_mode: str = "raw"
 
 
 class WorkspaceSyncResult(BaseModel):

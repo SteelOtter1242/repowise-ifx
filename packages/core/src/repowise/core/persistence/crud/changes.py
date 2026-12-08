@@ -208,6 +208,7 @@ class ChangeFilter:
     attention: bool = False
     change_ids: Sequence[str] | None = None
     author: str | None = None
+    author_observations: tuple[tuple[str | None, str | None], ...] | None = None
     area: str | None = None
     delta: str | None = None
     touches_hotspot: bool = False
@@ -269,6 +270,14 @@ def _who_and_where(where: ChangeFilter) -> list[Any]:
     clauses = []
     if where.author:
         clauses.append(author_clause(Change.author_name, Change.author_email, where.author))
+    if where.author_observations is not None:
+        from .history import author_observations_clause
+
+        clauses.append(
+            author_observations_clause(
+                Change.author_name, Change.author_email, where.author_observations
+            )
+        )
     if where.area and where.area.strip().strip("/"):
         clauses.append(_files_json_area(where.area))
     return clauses

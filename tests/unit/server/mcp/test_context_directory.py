@@ -157,6 +157,96 @@ async def test_file_last_change_omits_an_author_no_stored_commit_matches(setup_m
     assert "author" not in last_change
 
 
+@pytest.mark.parametrize("variant", ["unique", "ambiguous", "alias"])
+async def test_pseudonymized_mode_preserves_file_and_directory_last_change_author(
+    setup_mcp, factory, tmp_path, monkeypatch, variant
+):
+    from sqlalchemy import update
+
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.core.persistence.models import GitMetadata
+    from repowise.server.mcp_server import get_context
+
+    key = tmp_path / "identity-key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        stamp = int(datetime(2026, 3, 15, tzinfo=UTC).timestamp())
+        authors = [
+            {"name": "Canary Person", "email": "canary@example.invalid", "last_commit_ts": stamp}
+        ]
+        if variant == "ambiguous":
+            authors.append(
+                {"name": "Canary Person", "email": "other@example.invalid", "last_commit_ts": stamp}
+            )
+        elif variant == "alias":
+            authors.append(
+                {
+                    "name": "Canary Person",
+                    "email": "canary@users.noreply.github.com",
+                    "last_commit_ts": stamp,
+                }
+            )
+        async with factory() as s:
+            await s.execute(
+                update(GitMetadata)
+                .where(GitMetadata.id == "gm1")
+                .values(top_authors_json=json.dumps(authors))
+            )
+            await s.commit()
+        targets = ["src/auth/service.py", "src/auth"]
+        cards = (await get_context(targets, include=["last_change"], compact=False))["targets"]
+        for target in targets:
+            change = cards[target]["last_change"]
+            assert change["author"] == "Canary Person"
+            assert change["date"].startswith("2026-03-15")
+    finally:
+        get_identity_presenter.cache_clear()
+
+
+async def test_pseudonymized_mode_preserves_last_change_name_without_email(
+    setup_mcp, factory, tmp_path, monkeypatch
+):
+    from sqlalchemy import update
+
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.core.persistence.models import GitMetadata
+    from repowise.server.mcp_server import get_context
+
+    key = tmp_path / "identity-key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        stamp = int(datetime(2026, 3, 15, tzinfo=UTC).timestamp())
+        async with factory() as s:
+            await s.execute(
+                update(GitMetadata)
+                .where(GitMetadata.id == "gm1")
+                .values(
+                    top_authors_json=json.dumps(
+                        [{"name": "Canary Person", "last_commit_ts": stamp}]
+                    )
+                )
+            )
+            await s.commit()
+        card = (await get_context(["src/auth/service.py"], include=["last_change"]))["targets"][
+            "src/auth/service.py"
+        ]
+        assert card["last_change"]["author"] == "Canary Person"
+    finally:
+        get_identity_presenter.cache_clear()
+
+
 @pytest.mark.asyncio
 async def test_partial_module_match_is_case_sensitive(setup_mcp):
     from repowise.server.mcp_server import get_context

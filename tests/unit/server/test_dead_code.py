@@ -78,6 +78,66 @@ async def test_list_dead_code_with_data(client: AsyncClient, app) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_dead_code_pseudonymizes_owner_labels_and_preserves_finding_details(
+    client, app, tmp_path, monkeypatch, ambiguous
+):
+    from repowise.core.identity_presentation import get_identity_presenter
+
+    repo = await create_test_repo(client)
+    await _insert_dead_code(app.state.session_factory, repo["id"])
+    async with app.state.session_factory() as session:
+        await crud.upsert_git_metadata(
+            session,
+            repository_id=repo["id"],
+            file_path="src/dead_module.py",
+            primary_owner_name="Alice",
+            primary_owner_email="alice@example.com",
+        )
+        if ambiguous:
+            await crud.upsert_git_metadata(
+                session,
+                repository_id=repo["id"],
+                file_path="src/other.py",
+                primary_owner_name="Alice",
+                primary_owner_email="other@example.com",
+            )
+        await session.commit()
+    url = f"/api/repos/{repo['id']}/dead-code"
+    raw = (await client.get(url)).json()
+    raw_by_path = {row["file_path"]: row for row in raw}
+    assert {row["primary_owner"] for row in raw} == {"Alice", "Bob"}
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        rows = (await client.get(url)).json()
+        by_path = {row["file_path"]: row for row in rows}
+        expected = get_identity_presenter().present("alice@example.com", "Alice", "alice@example.com")
+        expected_bob = get_identity_presenter().present("name:Bob", "Bob", None)
+        assert by_path["src/dead_module.py"]["primary_owner"] == expected.name
+        assert by_path["src/utils.py"]["primary_owner"] == expected_bob.name
+        for path, row in by_path.items():
+            assert row["reason"] == raw_by_path[path]["reason"]
+            assert row["evidence"] == raw_by_path[path]["evidence"]
+            assert row["note"] == raw_by_path[path]["note"]
+        finding_id = by_path["src/dead_module.py"]["id"]
+        response = await client.patch(
+            f"/api/dead-code/{finding_id}", json={"status": "acknowledged", "note": "Alice"}
+        )
+        assert response.status_code == 200
+        assert response.json()["primary_owner"] == expected.name
+        assert response.json()["note"] == "Alice"
+    finally:
+        get_identity_presenter.cache_clear()
+
+
+@pytest.mark.asyncio
 async def test_list_dead_code_surfaces_staleness(client: AsyncClient, app) -> None:
     """The web surface gets the age signal that used to reach only the agent.
 

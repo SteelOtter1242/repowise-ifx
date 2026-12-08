@@ -90,7 +90,7 @@ export default async function OwnerProfilePage({
         hrefForFile={(path) => fileEntityPath(base, path)}
         hrefForModule={(mod) => `${base}/modules/${encodeURIComponent(mod)}`}
         hrefForCoAuthor={(c) =>
-          `${base}/owners/${encodeURIComponent(c.email ?? `name:${c.name}`)}`
+          `${base}/owners/${encodeURIComponent(c.key ?? c.email ?? `name:${c.name}`)}`
         }
         LinkComponent={Link}
       />

@@ -99,12 +99,18 @@ async def ego_graph(
     )
     git_row = git_result.scalar_one_or_none()
     git_meta = (
-        GitMetadataResponse.from_orm(
-            git_row, attribution_on=attribution_enabled(repo.local_path)
-        )
+        GitMetadataResponse.from_orm(git_row, attribution_on=attribution_enabled(repo.local_path))
         if git_row
         else None
     )
+
+    if git_meta:
+        from repowise.core.identity_presentation import get_identity_presenter
+        from repowise.server.services.identity_presentation import project_git_metadata
+        from repowise.server.services.owner_profile import owner_data
+
+        if get_identity_presenter().protected:
+            git_meta = project_git_metadata(git_meta, (await owner_data(session, repo_id)).resolve)
 
     signals = await collect_node_signals(
         session, repo_id, list(ego_node_ids), **cross_repo_cut_inputs(request, repo_id)
@@ -208,9 +214,7 @@ async def dead_code_graph(
     # Only consider high-confidence findings
     exclude_spec = build_exclude_spec(repo.local_path)
     findings = [
-        f
-        for f in findings
-        if f.confidence >= 0.85 and not is_excluded(f.file_path, exclude_spec)
+        f for f in findings if f.confidence >= 0.85 and not is_excluded(f.file_path, exclude_spec)
     ]
     if not findings:
         return DeadCodeGraphResponse(nodes=[], links=[])

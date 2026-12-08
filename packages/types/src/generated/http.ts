@@ -9,6 +9,12 @@
 // `?` mirrors the schema's `required` list, which states what a request may
 // omit. A response field with a server-side default is still always sent.
 
+/**
+ * A way to see more: the MCP call an agent makes, the CLI line a person runs.
+ *
+ * ``tool`` and ``arguments`` are the structured call; ``mcp`` is that call
+ * rendered by :func:`render_call`. Build one with :meth:`call`.
+ */
 export interface ActionCommand {
   purpose: string;
   mcp?: string | null;
@@ -3205,6 +3211,7 @@ export interface KnowledgeMatrixResponse {
   authors: KnowledgeMatrixAuthor[];
   dirs: string[];
   files: ([number, string, number, number | null, boolean, number, number | null, [number, number][], boolean])[];
+  identity_presentation?: Record<string, string | number> | null;
 }
 
 /** One agent's MCP config for a repo, as ``repowise agents print-config`` prints it. */
@@ -3494,6 +3501,7 @@ export interface ModuleHealthDetail {
 }
 
 export interface ModuleHealthOwner {
+  key?: string | null;
   name: string;
   email: string | null;
   file_count: number;
@@ -3614,6 +3622,7 @@ export interface OwnerAliases {
 }
 
 export interface OwnerCoAuthor {
+  key?: string | null;
   name: string;
   email: string | null;
   shared_files: number;
@@ -4254,6 +4263,7 @@ export interface PublishResponse {
   repo?: string | null;
 }
 
+/** One unit's counts at the five levels, and the reasons for what is out. */
 export interface QueueCounts {
   inventory?: number;
   in_scope?: number;
@@ -6314,6 +6324,7 @@ export interface WorkspaceResponse {
   default_repo?: string | null;
   cross_repo_summary?: WorkspaceCrossRepoSummary | null;
   contract_summary?: WorkspaceContractSummary | null;
+  identity_mode?: string;
 }
 
 export interface WorkspaceSchemaCoverage {

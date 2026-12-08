@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,6 +17,7 @@ from repowise.core.analysis.dead_code.serving import (
     serve_findings,
     split_production,
 )
+from repowise.core.identity_presentation import get_identity_presenter
 from repowise.core.persistence import crud
 from repowise.core.persistence.crud.analysis.dead_code import finding_origins
 from repowise.server.deps import cross_repo_cut_inputs, get_db_session, verify_api_key
@@ -25,6 +29,8 @@ from repowise.server.schemas import (
     DeadCodeSummaryResponse,
 )
 from repowise.server.services.analysis_ran_at import dead_code_analyzed_at
+from repowise.server.services.identity_presentation import present_observation
+from repowise.server.services.owner_profile import OwnerData, owner_data
 
 router = APIRouter(
     tags=["dead-code"],
@@ -32,11 +38,33 @@ router = APIRouter(
 )
 
 
-def _response(f: ServedFinding) -> DeadCodeFindingResponse:
+@dataclass(frozen=True)
+class _ProtectedOwners:
+    data: OwnerData
+    by_path: dict[str, dict[str, Any]]
+
+
+async def _protected_owners(session: AsyncSession, repo_id: str) -> _ProtectedOwners | None:
+    if not get_identity_presenter().protected:
+        return None
+    data = await owner_data(session, repo_id)
+    return _ProtectedOwners(data, {row["file_path"]: row for row in data.git_rows})
+
+
+def _response(f: ServedFinding, context: _ProtectedOwners | None = None) -> DeadCodeFindingResponse:
     response = DeadCodeFindingResponse.from_orm(f)
     if f.cross_repo_note:
         # Evidence is the list the finding's signals already render from.
         response.evidence.append(f.cross_repo_note)
+    if get_identity_presenter().protected:
+        row = context.by_path.get(f.file_path) if context else None
+        if response.primary_owner:
+            person = present_observation(
+                context.data.resolve if context else None,
+                row["primary_owner_name"] if row else response.primary_owner,
+                row["primary_owner_email"] if row else None,
+            )
+            response.primary_owner = person.name if person else None
     return response
 
 
@@ -74,7 +102,8 @@ async def list_dead_code(
         findings, await finding_origins(session, repo_id, findings)
     )
     findings.sort(key=lambda f: -f.confidence)
-    return [_response(f) for f in findings[:limit]]
+    context = await _protected_owners(session, repo_id)
+    return [_response(f, context) for f in findings[:limit]]
 
 
 @router.post(
@@ -162,4 +191,5 @@ async def resolve_finding(
     if finding is None:
         raise HTTPException(status_code=404, detail="Finding not found")
     repo_id = finding.repository_id
-    return _response(serve_findings([finding], **cross_repo_cut_inputs(request, repo_id))[0])
+    context = await _protected_owners(session, repo_id)
+    return _response(serve_findings([finding], **cross_repo_cut_inputs(request, repo_id))[0], context)

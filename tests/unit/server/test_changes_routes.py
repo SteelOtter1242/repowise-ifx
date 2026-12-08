@@ -99,6 +99,56 @@ async def test_show_by_id_or_sha(client: AsyncClient, app) -> None:
 
 
 @pytest.mark.asyncio
+async def test_pseudonymized_changes_keep_search_titles_evidence_links_and_suspects(
+    client: AsyncClient, app, tmp_path, monkeypatch
+) -> None:
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.routers import changes as route
+
+    seen: list[str] = []
+    _fake_build(monkeypatch, seen)
+
+    async def linked_issues(*args):
+        return ["issue:17"]
+
+    monkeypatch.setattr(route, "record_linked_issues", linked_issues)
+    repo = await create_test_repo(client)
+    await _seed(app, repo["id"])
+    key = tmp_path / "key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    try:
+        expected = get_identity_presenter().present(
+            "ann@example.com", "Ann", "ann@example.com"
+        )
+        base = f"/api/repos/{repo['id']}/changes"
+        searched = (await client.get(base, params={"q": "crash"})).json()
+        assert searched["total"] == 1
+        assert searched["items"][0]["title"] == "fix: crash"
+        assert searched["items"][0]["author"]["name"] == expected.name
+
+        record = (await client.get(f"{base}/pr-2", params={"evidence": "true"})).json()
+        assert record["title"] == "fix: crash"
+        assert record["author"]["name"] == expected.name
+        assert record["metadata"]["linked_issues"] == ["issue:17"]
+        assert record["evidence"]["items"][0]["source"] == "change health"
+        assert seen == ["pr-2"]
+
+        suspects = await client.post(
+            f"/api/repos/{repo['id']}/suspects",
+            json={"symptom": "crash", "since": "2025-12-01", "until": "2026-12-01"},
+        )
+        assert suspects.status_code == 200, suspects.text
+    finally:
+        get_identity_presenter.cache_clear()
+
+
+@pytest.mark.asyncio
 async def test_attribution_off_hides_provenance(client: AsyncClient, app) -> None:
     repo = await create_test_repo(client)
     await _seed(app, repo["id"])

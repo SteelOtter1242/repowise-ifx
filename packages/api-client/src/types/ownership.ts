@@ -37,6 +37,7 @@ export interface OwnerFileEntry {
 }
 
 export interface OwnerCoAuthor {
+  key?: string | null;
   name: string;
   email: string | null;
   shared_files: number;
@@ -75,6 +76,7 @@ export interface OwnerProfileResponse {
 // ---------------------------------------------------------------------------
 
 export interface ModuleHealthOwner {
+  key?: string | null;
   name: string;
   email: string | null;
   file_count: number;

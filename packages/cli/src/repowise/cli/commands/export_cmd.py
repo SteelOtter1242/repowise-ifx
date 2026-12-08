@@ -211,12 +211,33 @@ def export_command(
                     )
                     .limit(50)
                 )
+                from repowise.core.identity_presentation import get_identity_presenter
+                from repowise.server.services.identity_presentation import present_observation
+                from repowise.server.services.owner_profile import owner_data
+
+                resolve = (
+                    (await owner_data(session, repo.id)).resolve
+                    if get_identity_presenter().protected
+                    else None
+                )
                 extra_data["hotspots"] = [
                     {
                         "file_path": g.file_path,
                         "churn_percentile": g.churn_percentile,
                         "commit_count_90d": g.commit_count_90d,
-                        "primary_owner": g.primary_owner_name,
+                        "primary_owner": (
+                            (
+                                person.name
+                                if (
+                                    person := present_observation(
+                                        resolve, g.primary_owner_name, g.primary_owner_email
+                                    )
+                                )
+                                else None
+                            )
+                            if resolve
+                            else g.primary_owner_name
+                        ),
                         "bus_factor": g.bus_factor,
                     }
                     for g in gm.scalars().all()

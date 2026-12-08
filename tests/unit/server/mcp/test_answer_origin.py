@@ -146,6 +146,93 @@ async def test_a_commit_outside_the_change_records_still_answers(setup_mcp, hist
     assert f'commit {history[:12]} "Add the auth service (#7)" (by Dev,' in result["answer"]
 
 
+@pytest.fixture
+def protected_identity(tmp_path, monkeypatch):
+    from repowise.core.identity_presentation import get_identity_presenter
+
+    key = tmp_path / "identity-key"
+    key.write_bytes(b"x" * 32)
+    key.chmod(0o600)
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    monkeypatch.setenv("REPOWISE_IDENTITY_SCOPE", "fixture")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_VERSION", "v1")
+    monkeypatch.setenv("REPOWISE_IDENTITY_KEY_FILE", str(key))
+    get_identity_presenter.cache_clear()
+    yield get_identity_presenter()
+    get_identity_presenter.cache_clear()
+
+
+async def test_pseudonymized_mode_preserves_mcp_origin_details(
+    setup_mcp, history, protected_identity, monkeypatch
+):
+    from repowise.core.identity_presentation import get_identity_presenter
+    from repowise.server.mcp_server import get_answer
+    from repowise.server.mcp_server.tool_answer import origin
+
+    original_walk = origin._oldest_adding_commit
+
+    def with_canary_subject(*args):
+        found = original_walk(*args)
+        return {**found, "subject": "Secret Author Canary"} if isinstance(found, dict) else found
+
+    monkeypatch.setattr(origin, "_oldest_adding_commit", with_canary_subject)
+
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "raw")
+    get_identity_presenter.cache_clear()
+    raw = await get_answer("Who added AuthService?")
+    assert raw["origin"]["author"] == "Dev"
+    assert "Secret Author Canary" in raw["answer"]
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "pseudonymized")
+    get_identity_presenter.cache_clear()
+    result = await get_answer("Who added AuthService?")
+    assert result["origin"]["author"] == "Dev"
+    assert "by Dev," in result["answer"]
+    assert "Secret Author Canary" in result["answer"]
+    monkeypatch.setenv("REPOWISE_IDENTITY_MODE", "raw")
+    get_identity_presenter.cache_clear()
+    assert (await get_answer("Who added AuthService?"))["origin"]["author"] == "Dev"
+
+
+async def test_pseudonymized_mode_preserves_mcp_change_title(
+    setup_mcp, session, history, protected_identity
+):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import Change
+    from repowise.server.mcp_server import get_answer
+
+    await _seed_change(session, history)
+    await session.execute(
+        update(Change).where(Change.change_id == "pr-7").values(title="Secret Author Canary")
+    )
+    await session.commit()
+    result = await get_answer("Which PR introduced AuthService?")
+    assert "#7" in result["answer"]
+    assert "Secret Author Canary" in result["answer"]
+
+
+@pytest.mark.parametrize("has_email", [True, False])
+async def test_pseudonymized_mode_preserves_indexed_origin_author(setup_mcp, session, protected_identity, has_email):
+    from sqlalchemy import update
+
+    from repowise.core.persistence.models import GitCommit
+    from repowise.server.mcp_server import get_answer
+
+    sha = "a" * 40
+    when = datetime(2025, 6, 2, 8, 18, 57, tzinfo=UTC)
+    await _seed_file_history(session, sha, first_at=when, committed_at=when)
+    if has_email:
+        await session.execute(
+            update(GitCommit)
+            .where(GitCommit.sha == sha)
+            .values(author_email="indexed@example.invalid")
+        )
+        await session.commit()
+    result = await get_answer("When was src/auth/service.py added?")
+    assert result["origin"]["author"] == "Indexed Author"
+    assert "Indexed Author" in result["answer"]
+
+
 @pytest.mark.asyncio
 async def test_a_behaviour_inside_the_symbol_is_said_unknown(setup_mcp, history):
     from repowise.server.mcp_server import get_answer
