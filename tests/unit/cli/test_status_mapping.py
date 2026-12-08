@@ -140,6 +140,41 @@ def test_a_far_smaller_index_than_a_git_checkout_is_invalid(tmp_path: Path) -> N
     assert "resolve" in report["reason"]
 
 
+def test_scoped_index_is_compared_only_with_its_configured_paths(tmp_path: Path) -> None:
+    repo = _git_checkout(tmp_path, 12)
+    outside = repo / "src-extra"
+    outside.mkdir()
+    for i in range(80):
+        (outside / f"mod_{i}.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    _seed(repo, file_nodes=12)
+    (repo / ".repowise" / "config.yaml").write_text("analysis_paths:\n- src\n", encoding="utf-8")
+
+    report = status_cmd._mapping_report(repo)
+    assert report["working_tree_files"] == 12
+    assert report["mapping_valid"] is True
+
+
+def test_scoped_index_still_detects_a_broken_mapping(tmp_path: Path) -> None:
+    repo = _git_checkout(tmp_path, 40)
+    _seed(repo, file_nodes=2)
+    (repo / ".repowise" / "config.yaml").write_text("analysis_paths:\n- src\n", encoding="utf-8")
+
+    report = status_cmd._mapping_report(repo)
+    assert report["working_tree_files"] == 40
+    assert report["mapping_valid"] is False
+
+
+def test_invalid_scope_does_not_report_a_valid_mapping(tmp_path: Path) -> None:
+    repo = _git_checkout(tmp_path, 12)
+    _seed(repo, file_nodes=12)
+    (repo / ".repowise" / "config.yaml").write_text("analysis_paths: invalid\n", encoding="utf-8")
+
+    report = status_cmd._mapping_report(repo)
+    assert report["mapping_valid"] is False
+    assert "RepoConfigError" in report["reason"]
+
+
 def test_the_count_comes_from_git_without_walking_the_tree(tmp_path: Path, monkeypatch) -> None:
     """A git checkout is counted from its listing, never by a walk.
 
