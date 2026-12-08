@@ -166,6 +166,16 @@ def test_credited_people_count_as_people(repo: Path) -> None:
     assert count_people(git.Repo(repo), "HEAD") == 3
 
 
+def test_scoped_people_include_agent_credits_only_within_scope(repo: Path) -> None:
+    from repowise.core.ingestion.git_indexer.records import count_people
+
+    git_repo = git.Repo(repo)
+    assert count_people(git_repo, "HEAD", ("committer.py",)) == 1
+    people = repo_people(git_repo, pathspecs=("committer.py",))
+    assert people.kind(people("Omar Haddad", "omar@acme.io")) == "human"
+    assert count_people(git_repo, "HEAD", ("trailer.py",)) == 2
+
+
 def test_bus_factor_and_owner_counts_before_and_after(repo: Path) -> None:
     from repowise.core.ingestion.git_commit_index import load_commit_index
 

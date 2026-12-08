@@ -264,9 +264,11 @@ def _log_records(
         from .git_indexer.history_scope import history_git
 
         raw = history_git(
-            repo, "log",
+            repo,
+            "log",
             [*revisions, "--numstat", "--no-merges", f"--format={_LOG_FORMAT}", "--no-renames"],
-            history_revision, pathspecs,
+            history_revision,
+            pathspecs,
         )
     else:
         raw = repo.git.log(  # type: ignore[attr-defined]
@@ -792,7 +794,9 @@ def load_commit_index(
 
     try:
         if pathspecs:
-            records = _log_records(repo, f"-{depth}", pathspecs=pathspecs, history_revision=history_revision)
+            records = _log_records(
+                repo, f"-{depth}", pathspecs=pathspecs, history_revision=history_revision
+            )
         else:
             records = _window_records(
                 repo,

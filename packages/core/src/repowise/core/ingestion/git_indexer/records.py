@@ -431,8 +431,11 @@ def _walk_churn(
             from .history_scope import history_git
 
             out = history_git(
-                repo, "log", ["--shortstat", "--pretty=tformat:", "--no-renames"],
-                rev, tuple(pathspecs),
+                repo,
+                "log",
+                ["--shortstat", "--pretty=tformat:", "--no-renames"],
+                rev,
+                tuple(pathspecs),
             )
         else:
             out = repo.git.log("--shortstat", "--pretty=tformat:", rev)
@@ -514,10 +517,7 @@ def _folded_churn(
 
     if prior.total_commit_count + since_count != commit_count:
         return None
-    if (
-        prior.total_commit_count // _CHURN_REANCHOR_STRIDE
-        != commit_count // _CHURN_REANCHOR_STRIDE
-    ):
+    if prior.total_commit_count // _CHURN_REANCHOR_STRIDE != commit_count // _CHURN_REANCHOR_STRIDE:
         return None
 
     added, deleted = _walk_churn(repo, f"{anchor}..{head_sha}")
@@ -561,7 +561,7 @@ def _lifetime_churn(
 
 
 def repo_people(repo: Any, rev: str = "HEAD", pathspecs: Sequence[str] = ()) -> IdentityResolver:
-    """The shared people resolver over every non-merge author reachable from *rev*.
+    """The shared people resolver over scoped non-merge commits reachable from *rev*.
 
     One ``git log --no-merges`` pass reads each commit's mailmap-applied author
     and its ``Co-authored-by`` trailers (evidence only, see
@@ -658,6 +658,7 @@ def capture_repo_totals(
     # An unresolvable HEAD (unborn, no repo) leaves every call below on the name,
     # exactly as before; the anchor is simply not stored for such a capture.
     rev = head_sha or "HEAD"
+
     def history(command: str, options: list[str]) -> str:
         if pathspecs:
             from .history_scope import history_git
@@ -669,13 +670,9 @@ def capture_repo_totals(
         prior = None
 
     with contextlib.suppress(Exception):
-        totals.total_commit_count = int(
-            history("rev_list", ["--count", "--no-merges"]).strip()
-        )
+        totals.total_commit_count = int(history("rev_list", ["--count", "--no-merges"]).strip())
     with contextlib.suppress(Exception):
-        totals.total_merge_commit_count = int(
-            history("rev_list", ["--count", "--merges"]).strip()
-        )
+        totals.total_merge_commit_count = int(history("rev_list", ["--count", "--merges"]).strip())
 
     try:
         # A shallow clone lists its cut commits as roots; they found nothing.
@@ -708,11 +705,16 @@ def capture_repo_totals(
 
     with contextlib.suppress(Exception):
         totals.total_contributor_count = (
-            len(people.people()) if people is not None and not pathspecs else count_people(repo, rev, pathspecs)
+            len(people.people())
+            if people is not None and not pathspecs
+            else count_people(repo, rev, pathspecs)
         )
 
     if pathspecs:
-        if totals.total_commit_count is not None and totals.total_commit_count <= _CHURN_COMMIT_CEILING:
+        if (
+            totals.total_commit_count is not None
+            and totals.total_commit_count <= _CHURN_COMMIT_CEILING
+        ):
             totals.total_lines_added, totals.total_lines_deleted = _walk_churn(repo, rev, pathspecs)
     else:
         totals.total_lines_added, totals.total_lines_deleted = _lifetime_churn(

@@ -172,6 +172,21 @@ async def test_capture_new_commit_rows_retains_same_second_commits(tmp_path) -> 
     empty_known_rows = idx.capture_new_commit_rows(since_ts=1700000000, known_shas=set())
     assert len(empty_known_rows) == 2
 
+    from repowise.core.ingestion.git_commit_index import load_commit_index
+
+    scoped_rows: list[dict] = []
+    load_commit_index(
+        repo,
+        100,
+        set(),
+        commit_sink=scoped_rows,
+        since_ts=1700000000,
+        known_shas={c1_sha},
+        pathspecs=("a.py",),
+        history_revision=c2_sha,
+    )
+    assert [row["sha"] for row in scoped_rows] == [c2_sha]
+
 
 def _configure_author(repo, name: str, email: str) -> None:
     with repo.config_writer() as cw:
